@@ -5,7 +5,7 @@ import logging
 from google import genai
 from google.genai import types
 
-from backend.config import get_settings
+from backend.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

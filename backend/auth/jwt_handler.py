@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import JWTError, jwt
 from fastapi import HTTPException, status
-from backend.config import get_settings
+from backend.core.config import get_settings
 
 settings = get_settings()
 

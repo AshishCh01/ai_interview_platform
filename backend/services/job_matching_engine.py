@@ -1,7 +1,7 @@
 """AI Job Matching Engine — resume-based job/company recommendations powered by Gemini."""
 
 import json
-from backend.gemini_service import HAS_GEMINI, generate_json_response
+from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
 # ── Company Database ─────────────────────────────────────────────────────────
 

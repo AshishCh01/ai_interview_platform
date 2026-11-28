@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 
 from backend.models import User, CodingSubmission, ResumeAnalysis, InterviewSession, AIInterviewSession
 from backend.auth.dependencies import get_current_user
-from backend.roadmap_engine import generate_roadmap, analyze_weaknesses, TOPICS, COMPANY_FOCUS, RESOURCES
+from backend.services.roadmap_engine import generate_roadmap, analyze_weaknesses, TOPICS, COMPANY_FOCUS, RESOURCES
 
 router = APIRouter(prefix="/roadmap", tags=["AI Roadmap"])
 

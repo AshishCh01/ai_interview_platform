@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { authFetch, authFetchFormData } from '../api';
+import { authFetch, authFetchFormData } from '../services/api';
 import Navbar from '../components/Navbar';
 
 export default function ResumeUpload() {

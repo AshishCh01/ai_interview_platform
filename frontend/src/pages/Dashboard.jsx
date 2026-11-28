@@ -5,7 +5,7 @@ import {
   BarElement, RadialLinearScale, ArcElement, Filler, Tooltip, Legend,
 } from 'chart.js';
 import { Link } from 'react-router-dom';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 import {

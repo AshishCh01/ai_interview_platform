@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 
 export default function CompanySelection() {
   const [companies, setCompanies] = useState([]);

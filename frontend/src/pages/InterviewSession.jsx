@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import Navbar from '../components/Navbar';
 import { Clock, CheckCircle, ChevronRight, RotateCcw, BarChart2 } from 'lucide-react';
 
