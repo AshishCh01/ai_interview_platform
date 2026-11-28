@@ -90,11 +90,9 @@ class ArchitectureTests(unittest.TestCase):
                 f"Stale '../api' import found in {js_file.relative_to(ROOT)}",
             )
 
-    def test_env_examples_present(self) -> None:
-        root_env = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertIn("GEMINI_API_KEY=", root_env)
-        self.assertIn("MONGODB_URI=", root_env)
+    def test_frontend_env_example_and_requirements_present(self) -> None:
         self.assertTrue((ROOT / "frontend" / ".env.example").is_file())
+        self.assertTrue((BACKEND / "requirements.txt").is_file())
 
 
 if __name__ == "__main__":

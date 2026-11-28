@@ -72,7 +72,7 @@ pip install -r backend/requirements.txt
 
 If an existing `venv` was created with Python 3.10, stop the backend and rename that folder before creating the new environment. Reinstalling the requirements in the new venv will use Python 3.13.
 
-Create a `.env` file in the project root with values such as:
+Create a `backend/.env` file with values such as:
 
 ```env
 MONGODB_URI=your_mongodb_atlas_uri
@@ -144,7 +144,6 @@ ai_interview_platform/
 │           └── api.js
 ├── scripts/                     # One-off database migration scripts
 ├── tests/                       # Automated test suite
-├── .env.example
 ├── runtime.txt
 └── README.md
 ```
