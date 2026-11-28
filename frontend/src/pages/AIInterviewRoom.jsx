@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import Navbar from '../components/Navbar';
 import { Volume2, VolumeX, Clock, Mic, MicOff, Send, BarChart2, RefreshCcw } from 'lucide-react';
 

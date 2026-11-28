@@ -1,11 +1,15 @@
 from dotenv import load_dotenv
-load_dotenv()
+
+from backend.core.config import ENV_FILE, get_settings
+
+load_dotenv(dotenv_path=ENV_FILE)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from backend.database import init_db
+from backend.core.database import init_db
+from backend.core.gemini_service import close_gemini_client
 from backend.routers.auth_router import router as auth_router, hash_password
 from backend.models import User
 from backend.routers.user_router import router as user_router
@@ -15,8 +19,6 @@ from backend.routers.ai_interview_router import router as ai_interview_router
 from backend.routers.resume_router import router as resume_router
 from backend.routers.roadmap_router import router as roadmap_router
 from backend.routers.job_matching_router import router as job_matching_router
-from backend.config import get_settings
-from backend.gemini_service import close_gemini_client
 
 settings = get_settings()
 

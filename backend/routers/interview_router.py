@@ -9,7 +9,7 @@ from typing import List
 
 from backend.models import Question, InterviewSession, SessionAnswer, User
 from backend.auth.dependencies import get_current_user
-from backend.question_bank import QUESTIONS
+from backend.data.question_bank import QUESTIONS
 
 router = APIRouter(prefix="/interview", tags=["Interview"])
 

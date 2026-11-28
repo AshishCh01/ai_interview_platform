@@ -7,7 +7,7 @@ from typing import List, Dict, Any
 
 from backend.models import User, CodingSubmission
 from backend.auth.dependencies import get_current_user
-from backend.coding_problems import PROBLEMS, DSA_ROADMAP, COMPANY_PATHS, get_problem, get_problems
+from backend.data.coding_problems import PROBLEMS, DSA_ROADMAP, COMPANY_PATHS, get_problem, get_problems
 
 router = APIRouter(prefix="/coding", tags=["Coding Prep"])
 

@@ -8,7 +8,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend.old_models_sqlite import (
+from scripts.old_models_sqlite import (
     User as SqlUser,
     Question as SqlQuestion,
     InterviewSession as SqlInterviewSession,
@@ -34,7 +34,7 @@ from backend.models import (
     ResumeInterviewQuestion as MongoResumeInterviewQuestion,
 )
 
-from backend.database import init_db
+from backend.core.database import init_db
 
 # Connect to old SQLite database
 SQLITE_URL = "sqlite:///./auth.db"

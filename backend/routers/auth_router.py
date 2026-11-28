@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import RedirectResponse
 import bcrypt
 from backend.models import User
-from backend.schemas import (
+from backend.models.schemas import (
     UserRegister,
     UserLogin,
     TokenResponse,
@@ -16,7 +16,7 @@ from backend.auth.jwt_handler import (
     blacklist_refresh_token,
 )
 from backend.auth.oauth_google import get_google_auth_url, exchange_code_for_user_info
-from backend.config import get_settings
+from backend.core.config import get_settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 settings = get_settings()

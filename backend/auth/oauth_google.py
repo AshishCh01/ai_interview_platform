@@ -1,6 +1,6 @@
 import httpx
 from fastapi import HTTPException, status
-from backend.config import get_settings
+from backend.core.config import get_settings
 
 settings = get_settings()
 

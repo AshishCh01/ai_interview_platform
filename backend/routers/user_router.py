@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from backend.schemas import UserOut
+from backend.models.schemas import UserOut
 from backend.models import User
 from backend.auth.dependencies import get_current_user
 

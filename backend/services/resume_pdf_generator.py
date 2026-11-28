@@ -38,7 +38,7 @@ except ImportError:
     HAS_REPORTLAB = False
 
 OUTPUT_DIR   = Path("uploads/optimized_resumes")
-TEMPLATE_DIR = Path(__file__).parent / "resume_templates"
+TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates" / "resume"
 
 TEMPLATE_MAP = {
     "faang":     "faang.html",

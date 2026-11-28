@@ -12,7 +12,7 @@ try:
 except ImportError:
     HAS_PYPDF2 = False
 
-from backend.gemini_service import HAS_GEMINI, generate_json_response
+from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
 # ─── 1. PDF Text Extraction ──────────────────────────────────────────────────
 

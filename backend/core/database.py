@@ -1,7 +1,7 @@
 from motor.motor_asyncio import AsyncIOMotorClient
 from beanie import init_beanie
-from backend.config import get_settings
-from backend.models import __beanie_models__  # We will define this list in models.py
+from backend.core.config import get_settings
+from backend.models import __beanie_models__  # We will define this list in models/documents.py
 
 
 settings = get_settings()

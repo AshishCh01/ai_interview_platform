@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import { getAccessToken, clearTokens, setTokens, authFetch, logout as apiLogout } from '../api';
+import { getAccessToken, clearTokens, setTokens, authFetch, logout as apiLogout } from '../services/api';
 
 const AuthContext = createContext(null);
 

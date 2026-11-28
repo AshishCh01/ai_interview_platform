@@ -4,7 +4,7 @@ Genuinely differentiated interview questions per company, role, and round.
 """
 import json
 import random
-from backend.gemini_service import HAS_GEMINI, generate_text_response, generate_json_response
+from backend.core.gemini_service import HAS_GEMINI, generate_text_response, generate_json_response
 
 # ─── Company DNA Profiles ────────────────────────────────────────────────────
 

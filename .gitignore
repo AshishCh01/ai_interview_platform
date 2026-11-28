@@ -9,6 +9,7 @@ build/
 *.egg
 .eggs/
 *.whl
+.pytest_cache/
 
 # Virtual environments
 venv/
@@ -23,6 +24,7 @@ ENV/
 # Environment variables (secrets!)
 .env
 .env.local
+.env.*.local
 .env.production
 
 # IDE
@@ -50,23 +52,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# ─── Project-specific ───────────────────────────────────
-*.pyc
-
-auth.db
-
-
-# Upload folders
+# ─── Upload folders ─────────────────────────────────────
 uploads/
 uploads/resumes/
 uploads/optimized_resumes/
-
-# Environment variables
-.env
-
-# Python cache
-__pycache__/
-*.pyc
-
-# Database
-*.db

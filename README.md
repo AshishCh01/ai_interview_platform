@@ -119,38 +119,40 @@ Open the app at: [http://localhost:5173](http://localhost:5173)
 ## 📁 Project Structure
 
 ```
-ai_code_interview/
+ai_interview_platform/
 ├── backend/
-│   ├── app.py
-│   ├── ai_engine.py
-│   ├── coding_problems.py
-│   ├── config.py
-│   ├── database.py
-│   ├── gemini_service.py
-│   ├── job_matching_engine.py
-│   ├── migrate_db.py
-│   ├── migrate_sqlite_to_mongo.py
-│   ├── models.py
-│   ├── old_models_sqlite.py
-│   ├── question_bank.py
-│   ├── resume_ai_engine.py
-│   ├── resume_optimizer.py
-│   ├── resume_pdf_generator.py
-│   ├── roadmap_engine.py
-│   ├── schemas.py
-│   ├── auth/
-│   ├── resume_templates/
-│   └── routers/
+│   ├── app.py                   # FastAPI entrypoint (uvicorn backend.app:app)
+│   ├── core/                    # Config (.env loading), MongoDB/Beanie setup, Gemini client
+│   │   ├── config.py
+│   │   ├── database.py
+│   │   └── gemini_service.py
+│   ├── auth/                    # JWT handlers, Google OAuth, auth dependencies
+│   ├── models/                  # Beanie ODM documents & Pydantic schemas
+│   │   ├── documents.py
+│   │   └── schemas.py
+│   ├── routers/                 # FastAPI route handlers by domain
+│   ├── services/                # AI interview, resume, roadmap, job matching & PDF engines
+│   ├── data/                    # Static coding problems & interview question bank
+│   └── templates/
+│       └── resume/              # Jinja2 HTML resume templates
 ├── frontend/
+│   ├── .env.example
 │   ├── package.json
 │   ├── tsconfig.json
+│   ├── vercel.json
 │   ├── vite.config.js
 │   ├── public/
 │   └── src/
-├── uploads/
+│       ├── components/
+│       ├── context/
+│       ├── pages/
+│       └── services/
+│           └── api.js
+├── scripts/                     # One-off database migration scripts
+├── tests/                       # Automated test suite
+├── .env.example
 ├── requirements.txt
-├── test_pdf_gen.py
-├── test_templates.py
+├── runtime.txt
 └── README.md
 ```
 

@@ -9,7 +9,7 @@ from beanie import PydanticObjectId
 
 from backend.models import User, AIInterviewSession, AIInterviewMessage
 from backend.auth.dependencies import get_current_user
-from backend.ai_engine import generate_question, score_answer
+from backend.services.ai_engine import generate_question, score_answer
 
 router = APIRouter(prefix="/ai-interview", tags=["AI Interview"])
 

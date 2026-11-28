@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import Navbar from '../components/Navbar';
 
 const sc = v => v >= 75 ? 'text-emerald-400' : v >= 50 ? 'text-amber-400' : 'text-red-400';

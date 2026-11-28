@@ -8,7 +8,7 @@ from beanie import PydanticObjectId
 
 from backend.models import User, Resume, ResumeAnalysis, AIInterviewSession, CodingSubmission, JobMatchReport, SavedCompany
 from backend.auth.dependencies import get_current_user
-from backend.job_matching_engine import generate_job_matches, calculate_company_fit, predict_salary, COMPANY_DB
+from backend.services.job_matching_engine import generate_job_matches, calculate_company_fit, predict_salary, COMPANY_DB
 
 router = APIRouter(prefix="/job-match", tags=["Job Matching"])
 

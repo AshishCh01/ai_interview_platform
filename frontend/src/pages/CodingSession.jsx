@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import { Clock, Play, Send, RotateCcw, ChevronLeft } from 'lucide-react';
 
 const DIFF_COLORS = { easy: '#10b981', medium: '#f59e0b', hard: '#ef4444' };

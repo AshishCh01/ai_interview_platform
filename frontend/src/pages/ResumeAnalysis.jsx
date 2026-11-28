@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Radar, Bar } from 'react-chartjs-2';
-import { authFetch, API } from '../api';
+import { authFetch, API } from '../services/api';
 import Navbar from '../components/Navbar';
 
 const COMPANIES = [

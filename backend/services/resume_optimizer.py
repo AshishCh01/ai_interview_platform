@@ -4,7 +4,7 @@ Generates genuinely tailored resume content, not generic keyword stuffing.
 """
 
 import json
-from backend.gemini_service import HAS_GEMINI, generate_json_response
+from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
 # ─── Company DNA Profiles ─────────────────────────────────────────────────────
 

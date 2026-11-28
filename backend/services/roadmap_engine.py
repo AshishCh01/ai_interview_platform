@@ -116,7 +116,7 @@ def analyze_weaknesses(user_data: dict) -> list[dict]:
 
 
 import json
-from backend.gemini_service import HAS_GEMINI, generate_json_response
+from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
 async def generate_roadmap(user_data: dict, target_company: str = "Product Company", target_role: str = "SDE", weeks: int = 8) -> dict:
     """Generate a personalized preparation roadmap using Gemini or fallback to static generation."""

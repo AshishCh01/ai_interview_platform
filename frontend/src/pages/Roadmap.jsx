@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { authFetch } from '../api';
+import { authFetch } from '../services/api';
 import Navbar from '../components/Navbar';
 
 const COMPANIES = ['Product Company','Google','Amazon','Microsoft','Meta','Apple','Startup','Service Company'];
