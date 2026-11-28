@@ -1,15 +1,8 @@
-﻿# AI Code Interview
+# AI Code Interview
 
 > A full-stack AI-powered interview preparation platform built with FastAPI, React, and Google Gemini.
 
 ---
-## 🌐 Live Demo
-
-Frontend: https://ai-code-interview-frontend.onrender.com
-
-Backend API: https://ai-code-interview.onrender.com
-
-API Docs: https://ai-code-interview.onrender.com/docs
 
 ## 🚀 What it does
 
@@ -71,10 +64,10 @@ cd ai_code_interview
 ### 2. Backend setup
 
 ```bash
-py -3.13 -m venv venv
-venv\Scripts\activate  # Windows
-# source venv/bin/activate  # macOS/Linux
-pip install -r requirements.txt
+py -3.13 -m venv backend/venv
+backend\venv\Scripts\activate  # Windows
+# source backend/venv/bin/activate  # macOS/Linux
+pip install -r backend/requirements.txt
 ```
 
 If an existing `venv` was created with Python 3.10, stop the backend and rename that folder before creating the new environment. Reinstalling the requirements in the new venv will use Python 3.13.
@@ -133,6 +126,7 @@ ai_interview_platform/
 │   ├── routers/                 # FastAPI route handlers by domain
 │   ├── services/                # AI interview, resume, roadmap, job matching & PDF engines
 │   ├── data/                    # Static coding problems & interview question bank
+│   ├── requirements.txt         # Pinned Python dependencies
 │   └── templates/
 │       └── resume/              # Jinja2 HTML resume templates
 ├── frontend/
@@ -151,7 +145,6 @@ ai_interview_platform/
 ├── scripts/                     # One-off database migration scripts
 ├── tests/                       # Automated test suite
 ├── .env.example
-├── requirements.txt
 ├── runtime.txt
 └── README.md
 ```

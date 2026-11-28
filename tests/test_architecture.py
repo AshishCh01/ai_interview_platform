@@ -10,12 +10,15 @@ BACKEND = ROOT / "backend"
 FRONTEND_SRC = ROOT / "frontend" / "src"
 
 
+IGNORED_DIRS = {"__pycache__", "venv", ".venv", "env", "node_modules"}
+
+
 def _iter_python_files() -> list[Path]:
     return [
         p
         for base in (BACKEND, ROOT / "scripts", ROOT / "tests")
         for p in base.rglob("*.py")
-        if "__pycache__" not in p.parts
+        if not IGNORED_DIRS.intersection(p.parts)
     ]
 
 
@@ -61,7 +64,10 @@ class ArchitectureTests(unittest.TestCase):
                     for alias in node.names:
                         if alias.name.startswith(("backend.", "scripts.")):
                             module_name = alias.name
-                if not module_name or not module_name.startswith(("backend", "scripts")):
+                if not module_name or not (
+                    module_name in ("backend", "scripts")
+                    or module_name.startswith(("backend.", "scripts."))
+                ):
                     continue
 
                 parts = module_name.split(".")
