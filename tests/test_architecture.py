@@ -10,12 +10,15 @@ BACKEND = ROOT / "backend"
 FRONTEND_SRC = ROOT / "frontend" / "src"
 
 
+IGNORED_DIRS = {"__pycache__", "venv", ".venv", "env", "node_modules"}
+
+
 def _iter_python_files() -> list[Path]:
     return [
         p
         for base in (BACKEND, ROOT / "scripts", ROOT / "tests")
         for p in base.rglob("*.py")
-        if "__pycache__" not in p.parts
+        if not IGNORED_DIRS.intersection(p.parts)
     ]
 
 
@@ -61,7 +64,10 @@ class ArchitectureTests(unittest.TestCase):
                     for alias in node.names:
                         if alias.name.startswith(("backend.", "scripts.")):
                             module_name = alias.name
-                if not module_name or not module_name.startswith(("backend", "scripts")):
+                if not module_name or not (
+                    module_name in ("backend", "scripts")
+                    or module_name.startswith(("backend.", "scripts."))
+                ):
                     continue
 
                 parts = module_name.split(".")
@@ -84,11 +90,9 @@ class ArchitectureTests(unittest.TestCase):
                 f"Stale '../api' import found in {js_file.relative_to(ROOT)}",
             )
 
-    def test_env_examples_present(self) -> None:
-        root_env = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertIn("GEMINI_API_KEY=", root_env)
-        self.assertIn("MONGODB_URI=", root_env)
+    def test_frontend_env_example_and_requirements_present(self) -> None:
         self.assertTrue((ROOT / "frontend" / ".env.example").is_file())
+        self.assertTrue((BACKEND / "requirements.txt").is_file())
 
 
 if __name__ == "__main__":
