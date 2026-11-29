@@ -1,12 +1,23 @@
-"""Roadmap Router - personalized AI learning roadmap generation."""
+"""Roadmap Router - personalized AI learning roadmap generation & progress tracking."""
 
-from fastapi import APIRouter, Depends
+from datetime import datetime, timezone
+import json
+from beanie import PydanticObjectId
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
-from backend.models import User, CodingSubmission, ResumeAnalysis, InterviewSession, AIInterviewSession
+from backend.models import User, CodingSubmission, ResumeAnalysis, InterviewSession, AIInterviewSession, RoadmapPlan
 from backend.auth.dependencies import get_current_user
 from backend.ai.resume_context import extract_compact_resume_context
 from backend.data.coding_problems import PROBLEMS
-from backend.services.roadmap_engine import generate_roadmap, analyze_weaknesses, TOPICS, COMPANY_FOCUS, RESOURCES
+from backend.services.roadmap_engine import (
+    generate_roadmap,
+    analyze_weaknesses,
+    compute_profile_readiness,
+    TOPICS,
+    COMPANY_FOCUS,
+    RESOURCES,
+)
 
 router = APIRouter(prefix="/roadmap", tags=["AI Roadmap"])
 
@@ -62,6 +73,34 @@ async def _gather_user_data(user_id: str) -> dict:
     return {"coding": coding, "resume": resume, "interviews": interviews}
 
 
+@router.get("/latest")
+async def get_latest_roadmap(current_user: User = Depends(get_current_user)):
+    """Load the user's most recently saved roadmap with live readiness and task completion state."""
+    doc = await RoadmapPlan.find(
+        RoadmapPlan.user_id == str(current_user.id)
+    ).sort(-RoadmapPlan.created_at).first_or_none()
+    if not doc:
+        raise HTTPException(404, detail="No saved roadmap found.")
+
+    try:
+        plan = json.loads(doc.plan_data)
+    except Exception:
+        raise HTTPException(500, detail="Stored roadmap data is corrupted.")
+
+    user_data = await _gather_user_data(str(current_user.id))
+    weaknesses = analyze_weaknesses(user_data)
+    readiness, coverage = compute_profile_readiness(user_data)
+    plan["readiness_score"] = readiness
+    plan["profile_coverage"] = coverage
+    plan["weaknesses"] = weaknesses
+
+    return {
+        "roadmap_id": str(doc.id),
+        "completed_task_ids": doc.completed_task_ids or [],
+        **plan,
+    }
+
+
 @router.get("/generate")
 async def get_roadmap(
     company: str = "Product Company",
@@ -71,7 +110,62 @@ async def get_roadmap(
 ):
     user_data = await _gather_user_data(str(current_user.id))
     roadmap = await generate_roadmap(user_data, company, role, weeks)
-    return roadmap
+
+    doc = RoadmapPlan(
+        user_id=str(current_user.id),
+        target_company=company,
+        target_role=role,
+        total_weeks=weeks,
+        plan_data=json.dumps(roadmap),
+        completed_task_ids=[],
+        source=roadmap.get("source", "fallback"),
+    )
+    await doc.insert()
+
+    return {
+        "roadmap_id": str(doc.id),
+        "completed_task_ids": [],
+        **roadmap,
+    }
+
+
+class ToggleTaskRequest(BaseModel):
+    task_id: str
+    completed: bool
+
+
+@router.patch("/{roadmap_id}/tasks")
+async def toggle_roadmap_task(
+    roadmap_id: str,
+    body: ToggleTaskRequest,
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        obj_id = PydanticObjectId(roadmap_id)
+    except Exception:
+        raise HTTPException(400, detail="Invalid roadmap_id")
+
+    doc = await RoadmapPlan.find_one(
+        RoadmapPlan.id == obj_id,
+        RoadmapPlan.user_id == str(current_user.id),
+    )
+    if not doc:
+        raise HTTPException(404, detail="Roadmap not found.")
+
+    completed_set = set(doc.completed_task_ids or [])
+    if body.completed:
+        completed_set.add(body.task_id)
+    else:
+        completed_set.discard(body.task_id)
+
+    doc.completed_task_ids = sorted(completed_set)
+    doc.updated_at = datetime.now(timezone.utc)
+    await doc.save()
+
+    return {
+        "roadmap_id": str(doc.id),
+        "completed_task_ids": doc.completed_task_ids,
+    }
 
 
 @router.get("/weaknesses")

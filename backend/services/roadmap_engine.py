@@ -118,81 +118,97 @@ def analyze_weaknesses(user_data: dict) -> list[dict]:
 import json
 from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
+def compute_profile_readiness(user_data: dict) -> tuple[int, dict]:
+    """Compute overall readiness from all modules plus boolean coverage flags."""
+    coding = user_data.get("coding", {})
+    total_problems = coding.get("total_problems", 0)
+    solved = coding.get("problems_solved", 0)
+    submissions = coding.get("total_submissions", 0)
+    coding_score = round(solved / total_problems * 100) if total_problems > 0 else 0
+    has_coding = solved > 0 or submissions > 0
+
+    resume = user_data.get("resume", {})
+    ats_score = round(min(max(resume.get("ats_score", 0), 0), 100))
+    skills_count = len(resume.get("skills", []) or [])
+    has_resume = ats_score > 0 or skills_count > 0
+
+    interviews = user_data.get("interviews", [])
+    has_interviews = len(interviews) > 0
+    interview_score = (
+        round(sum(min(max(i.get("score", 0), 0), 100) for i in interviews) / len(interviews))
+        if has_interviews
+        else 0
+    )
+
+    readiness = round(coding_score * 0.40 + ats_score * 0.35 + interview_score * 0.25)
+    coverage = {
+        "has_coding": has_coding,
+        "has_resume": has_resume,
+        "has_interviews": has_interviews,
+        "coding_score": coding_score,
+        "resume_score": ats_score,
+        "interview_score": interview_score,
+    }
+    return readiness, coverage
+
+
 async def generate_roadmap(user_data: dict, target_company: str = "Product Company", target_role: str = "SDE", weeks: int = 8) -> dict:
-    """Generate a personalized preparation roadmap using Gemini or fallback to static generation."""
+    """Generate a personalized preparation roadmap quickly using Gemini enrichment over deterministic weekly tasks."""
     weaknesses = analyze_weaknesses(user_data)
     company = COMPANY_FOCUS.get(target_company, COMPANY_FOCUS["Product Company"])
     priority_topics = company["primary"]
 
+    baseline = _fallback_generate_roadmap(
+        user_data, target_company, target_role, weeks, weaknesses, company, priority_topics
+    )
+
     if HAS_GEMINI:
         try:
-            prompt = f"""Generate a highly personalized {weeks}-week interview preparation roadmap for a {target_role} role at {target_company}.
-            
-User Weaknesses & Analytics:
-{json.dumps(weaknesses, indent=2)}
+            prompt = f"""Personalize phase names, goals, and milestones for a {weeks}-week {target_role} preparation roadmap at {target_company}.
+
+User Weaknesses:
+{json.dumps(weaknesses)}
 
 Company Focus Areas:
 {json.dumps(priority_topics)}
 
-Respond in valid JSON format matching this EXACT structure:
+Respond with valid JSON ONLY using this compact schema:
 {{
-  "weekly_plan": [
+  "weekly_summaries": [
     {{
       "week": 1,
-      "phase": "Foundation",
-      "focus_topics": [{{"key": "dsa", "name": "Data Structures", "icon": "🧮"}}],
-      "daily_tasks": [
-        {{
-          "day": 1,
-          "day_label": "Mon",
-          "tasks": [
-            {{"type": "study", "title": "Topic name", "duration": "45 min", "topic": "dsa"}}
-          ]
-        }}
-      ],
-      "goals": ["Goal 1", "Goal 2"],
-      "coding_target": 15
+      "phase": "Concise 2-4 word phase title",
+      "goals": ["Actionable goal 1", "Actionable goal 2", "Actionable goal 3"]
     }}
   ],
   "milestones": [
-    {{"week": 1, "title": "Milestone title", "desc": "Milestone description"}}
+    {{"week": 1, "title": "Milestone title", "desc": "One-sentence milestone description"}}
   ]
 }}"""
-            system_instruction = "You are an expert career coach generating a technical interview preparation roadmap. Always respond with valid JSON matching the requested schema."
-            
-            result = await generate_json_response(prompt, system_instruction=system_instruction)
-            
-            # Gather static resources
-            rec_resources = []
-            seen_urls = set()
-            for w in weaknesses[:5]:
-                t = w["topic"]
-                if t in RESOURCES:
-                    for r in RESOURCES[t]:
-                        if r["url"] not in seen_urls:
-                            seen_urls.add(r["url"])
-                            rec_resources.append({**r, "topic": t, "topic_name": TOPICS.get(t, {}).get("name", t), "reason": w["reason"]})
+            system_instruction = "You are an expert technical career coach. Keep JSON concise and strictly valid."
+            ai_result = await generate_json_response(prompt, system_instruction=system_instruction)
 
-            scores = [w["score"] for w in weaknesses]
-            readiness = round(sum(scores) / max(len(scores), 1)) if scores else 0
-            
-            return {
-                "target_company": target_company,
-                "target_role": target_role,
-                "total_weeks": weeks,
-                "readiness_score": readiness,
-                "weaknesses": weaknesses,
-                "weekly_plan": result.get("weekly_plan", []),
-                "resources": rec_resources[:12],
-                "company_info": company,
-                "milestones": result.get("milestones", []),
-                "generated_at": datetime.utcnow().isoformat(),
-                "source": "gemini"
+            summaries = {
+                s.get("week"): s
+                for s in (ai_result.get("weekly_summaries") or [])
+                if isinstance(s, dict) and s.get("week") is not None
             }
-        except Exception as e:
-            pass # Fall through to fallback
-            
-    return _fallback_generate_roadmap(user_data, target_company, target_role, weeks, weaknesses, company, priority_topics)
+            for week_item in baseline["weekly_plan"]:
+                custom = summaries.get(week_item["week"])
+                if custom:
+                    if custom.get("phase"):
+                        week_item["phase"] = custom["phase"]
+                    if isinstance(custom.get("goals"), list) and custom["goals"]:
+                        week_item["goals"] = custom["goals"]
+
+            if isinstance(ai_result.get("milestones"), list) and ai_result["milestones"]:
+                baseline["milestones"] = ai_result["milestones"]
+
+            baseline["source"] = "gemini"
+        except Exception:
+            pass
+
+    return baseline
 
 
 def _fallback_generate_roadmap(user_data: dict, target_company: str, target_role: str, weeks: int, weaknesses: list, company: dict, priority_topics: list) -> dict:
@@ -231,25 +247,29 @@ def _fallback_generate_roadmap(user_data: dict, target_company: str, target_role
         else:
             focus_topics = ["behavioral", "communication"]
 
-        # Generate 7 daily tasks
+        # Generate 7 daily tasks with deterministic IDs for completion tracking
         for day in range(1, 8):
             topic_key = focus_topics[day % len(focus_topics)] if focus_topics else "dsa"
             topic_info = TOPICS.get(topic_key, TOPICS["dsa"])
             subtopic = topic_info["subtopics"][(week_num * 7 + day) % len(topic_info["subtopics"])]
 
             if day <= 5:  # Weekdays
-                tasks = [
+                raw_tasks = [
                     {"type": "study", "title": f"Study: {subtopic}", "duration": "45 min", "topic": topic_key},
                     {"type": "practice", "title": f"Solve 2-3 {topic_info['name']} problems", "duration": "60 min", "topic": topic_key},
                 ]
                 if day % 2 == 0:
-                    tasks.append({"type": "revision", "title": "Revise previous day's topics", "duration": "20 min", "topic": topic_key})
+                    raw_tasks.append({"type": "revision", "title": "Revise previous day's topics", "duration": "20 min", "topic": topic_key})
             else:  # Weekend
-                tasks = [
+                raw_tasks = [
                     {"type": "practice", "title": f"Weekly coding contest / {subtopic} deep dive", "duration": "90 min", "topic": topic_key},
                     {"type": "review", "title": "Review week's progress & weak areas", "duration": "30 min", "topic": topic_key},
                 ]
 
+            tasks = [
+                {"id": f"w{week_num}-d{day}-t{idx}", **t}
+                for idx, t in enumerate(raw_tasks)
+            ]
             daily_tasks.append({"day": day, "day_label": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][day - 1], "tasks": tasks})
 
         weekly_plan.append({
@@ -272,15 +292,15 @@ def _fallback_generate_roadmap(user_data: dict, target_company: str, target_role
                     seen_urls.add(r["url"])
                     rec_resources.append({**r, "topic": t, "topic_name": TOPICS.get(t, {}).get("name", t), "reason": w["reason"]})
 
-    # Readiness score
-    scores = [w["score"] for w in weaknesses]
-    readiness = round(sum(scores) / max(len(scores), 1)) if scores else 0
+    # Readiness score + module coverage flags
+    readiness, coverage = compute_profile_readiness(user_data)
 
     return {
         "target_company": target_company,
         "target_role": target_role,
         "total_weeks": weeks,
         "readiness_score": readiness,
+        "profile_coverage": coverage,
         "weaknesses": weaknesses,
         "weekly_plan": weekly_plan,
         "resources": rec_resources[:12],

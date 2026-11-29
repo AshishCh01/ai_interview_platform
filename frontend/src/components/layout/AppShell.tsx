@@ -100,6 +100,12 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
 
   return (
     <div className="min-h-screen bg-background text-foreground flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-primary-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-sidebar border-r border-sidebar-border z-20">
         <div className="h-14 px-4 flex items-center border-b border-sidebar-border shrink-0">
@@ -263,7 +269,11 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-6xl w-full mx-auto">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-6xl w-full mx-auto focus:outline-none"
+        >
           {children}
         </main>
       </div>

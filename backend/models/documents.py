@@ -244,6 +244,22 @@ class SavedCompany(Document):
         indexes = ["user_id"]
 
 
+class RoadmapPlan(Document):
+    user_id: str
+    target_company: str = "Product Company"
+    target_role: str = "SDE"
+    total_weeks: int = 8
+    plan_data: str                           # JSON blob of full roadmap dict
+    completed_task_ids: list[str] = Field(default_factory=list)
+    source: str = "fallback"
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+    class Settings:
+        name = "roadmap_plans"
+        indexes = ["user_id"]
+
+
 class RevokedToken(Document):
     token: str
     revoked_at: datetime = Field(default_factory=_utc_now)
@@ -261,6 +277,6 @@ __beanie_models__ = [
     User, Question, InterviewSession, SessionAnswer, CodingSubmission,
     AIInterviewSession, AIInterviewMessage, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
-    JobMatchReport, SavedCompany, RevokedToken,
+    JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,
 ]
 
