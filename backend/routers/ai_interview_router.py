@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
+from weakref import WeakValueDictionary
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -23,6 +24,15 @@ router = APIRouter(prefix="/ai-interview", tags=["AI Interview"])
 ws_router = APIRouter(tags=["AI Interview WebSocket"])
 
 VALID_ROUND_TYPES = ("hr", "technical", "behavioral", "dsa", "system_design")
+_session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _get_session_lock(session_id: str) -> asyncio.Lock:
+    lock = _session_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_locks[session_id] = lock
+    return lock
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -292,18 +302,20 @@ async def respond(
     payload: RespondRequest,
     current_user: User = Depends(get_current_user),
 ):
-    session = await _get_session_for_user(payload.session_id, str(current_user.id))
-    if session.status != "active":
-        raise HTTPException(400, "Session already completed")
+    lock = _get_session_lock(payload.session_id)
+    async with lock:
+        session = await _get_session_for_user(payload.session_id, str(current_user.id))
+        if session.status != "active":
+            raise HTTPException(400, "Session already completed")
 
-    try:
-        turn = await _process_answer_turn(session, payload.answer, transport="rest", stream=False)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+        try:
+            turn = await _process_answer_turn(session, payload.answer, transport="rest", stream=False)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
-    if turn["should_end"]:
-        turn["summary"] = await _finalize_session(session)
-    return turn
+        if turn["should_end"]:
+            turn["summary"] = await _finalize_session(session)
+        return turn
 
 
 @router.post("/end")
@@ -464,81 +476,89 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                 continue
 
             if msg_type == "answer":
-                # Reload session from DB so state is always fresh across reconnects/REST fallback
-                fresh_session = await AIInterviewSession.find_one(
-                    AIInterviewSession.id == session_obj_id,
-                    AIInterviewSession.user_id == str(user.id),
-                )
-                if not fresh_session:
-                    await websocket.send_json({"type": "error", "message": "Session no longer exists"})
-                    break
-                session = fresh_session
-
-                if session.status != "active":
-                    await websocket.send_json({"type": "error", "message": "Session already completed"})
+                lock = _get_session_lock(session_id)
+                if lock.locked():
+                    await websocket.send_json(
+                        {"type": "error", "code": "in_progress", "message": "Previous answer is still being processed"}
+                    )
                     continue
 
-                answer_text = str(msg.get("answer") or "").strip()
-                if not answer_text:
-                    await websocket.send_json({"type": "error", "message": "Answer cannot be empty"})
-                    continue
+                async with lock:
+                    # Reload session from DB so state is always fresh across reconnects/REST fallback
+                    fresh_session = await AIInterviewSession.find_one(
+                        AIInterviewSession.id == session_obj_id,
+                        AIInterviewSession.user_id == str(user.id),
+                    )
+                    if not fresh_session:
+                        await websocket.send_json({"type": "error", "message": "Session no longer exists"})
+                        break
+                    session = fresh_session
 
-                ws_open = True
+                    if session.status != "active":
+                        await websocket.send_json({"type": "error", "message": "Session already completed"})
+                        continue
 
-                async def safe_send_event(event: dict[str, Any]) -> None:
-                    nonlocal ws_open
-                    if not ws_open:
-                        return
+                    answer_text = str(msg.get("answer") or "").strip()
+                    if not answer_text:
+                        await websocket.send_json({"type": "error", "message": "Answer cannot be empty"})
+                        continue
+
+                    ws_open = True
+
+                    async def safe_send_event(event: dict[str, Any]) -> None:
+                        nonlocal ws_open
+                        if not ws_open:
+                            return
+                        try:
+                            await websocket.send_json(event)
+                        except Exception:
+                            ws_open = False
+
                     try:
-                        await websocket.send_json(event)
-                    except Exception:
-                        ws_open = False
+                        turn = await _process_answer_turn(
+                            session=session,
+                            answer=answer_text,
+                            transport="ws",
+                            on_event=safe_send_event,
+                            stream=True,
+                        )
+                    except Exception as exc:
+                        logger.exception("WebSocket turn error for session %s", session_id)
+                        await safe_send_event({"type": "error", "message": str(exc)})
+                        continue
 
-                try:
-                    turn = await _process_answer_turn(
-                        session=session,
-                        answer=answer_text,
-                        transport="ws",
-                        on_event=safe_send_event,
-                        stream=True,
-                    )
-                except Exception as exc:
-                    logger.exception("WebSocket turn error for session %s", session_id)
-                    await safe_send_event({"type": "error", "message": str(exc)})
-                    continue
-
-                if turn["should_end"]:
-                    summary = await _finalize_session(session)
-                    await safe_send_event(
-                        {
-                            "type": "question_done",
-                            "question": "",
-                            "question_number": turn["question_number"],
-                            "topic": turn["topic"],
-                            "difficulty": turn["difficulty"],
-                            "action": "finish",
-                            "action_reason": turn["action_reason"],
-                            "streak": turn["streak"],
-                            "source": turn["source"],
-                            "should_end": True,
-                            "summary": summary,
-                        }
-                    )
-                else:
-                    await safe_send_event(
-                        {
-                            "type": "question_done",
-                            "question": turn["next_question"],
-                            "question_number": turn["question_number"],
-                            "topic": turn["topic"],
-                            "difficulty": turn["difficulty"],
-                            "action": turn["action"],
-                            "action_reason": turn["action_reason"],
-                            "streak": turn["streak"],
-                            "source": turn["source"],
-                            "should_end": False,
-                        }
-                    )
+                    if turn["should_end"]:
+                        summary = await _finalize_session(session)
+                        await safe_send_event(
+                            {
+                                "type": "question_done",
+                                "question": "",
+                                "question_number": turn["question_number"],
+                                "topic": turn["topic"],
+                                "difficulty": turn["difficulty"],
+                                "action": "finish",
+                                "action_reason": turn["action_reason"],
+                                "streak": turn["streak"],
+                                "source": turn["source"],
+                                "should_end": True,
+                                "summary": summary,
+                            }
+                        )
+                    else:
+                        await safe_send_event(
+                            {
+                                "type": "question_done",
+                                "question": turn["next_question"],
+                                "question_number": turn["question_number"],
+                                "topic": turn["topic"],
+                                "difficulty": turn["difficulty"],
+                                "action": turn["action"],
+                                "action_reason": turn["action_reason"],
+                                "streak": turn["streak"],
+                                "source": turn["source"],
+                                "should_end": False,
+                            }
+                        )
                 continue
 
             await websocket.send_json({"type": "error", "message": f"Unsupported message type: {msg_type}"})

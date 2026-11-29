@@ -520,6 +520,14 @@ def test_roadmap_reads_real_coding_totals_and_revoked_tokens_persist(monkeypatch
                     return item
             return None
 
+    RealRevokedToken = doc_mod.RevokedToken
+    ttl_indexes = [
+        idx.document
+        for idx in RealRevokedToken.Settings.indexes
+        if idx.document.get("expireAfterSeconds") == 0
+    ]
+    assert len(ttl_indexes) == 1
+
     monkeypatch.setattr(doc_mod, "RevokedToken", FakeRevokedToken)
     refresh_tok = jwt_handler.create_refresh_token("user-123")
     asyncio.run(jwt_handler.revoke_refresh_token(refresh_tok))
@@ -532,3 +540,56 @@ def test_roadmap_reads_real_coding_totals_and_revoked_tokens_persist(monkeypatch
         raise AssertionError("Expected revoked token to be rejected from DB")
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 401
+
+    # 4. Verify roadmap_router parses JSON-encoded ResumeAnalysis.skills cleanly (#11)
+    class _ResumeWithJsonSkills:
+        def sort(self, *a, **k):
+            return self
+        async def first_or_none(self):
+            return type(
+                "RA",
+                (),
+                {
+                    "ats_score": 88,
+                    "skills": '["Python", "FastAPI", "Redis"]',
+                    "technologies": "[]",
+                    "projects": "[]",
+                    "experience": "[]",
+                    "summary_text": "",
+                },
+            )()
+
+    monkeypatch.setattr(roadmap_router.ResumeAnalysis, "find", lambda *a, **k: _ResumeWithJsonSkills())
+    user_data_with_resume = asyncio.run(roadmap_router._gather_user_data("u-1"))
+    assert user_data_with_resume["resume"]["skills"] == ["Python", "FastAPI", "Redis"]
+
+
+def test_websocket_rejects_concurrent_answer_when_session_locked(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    token_a = create_access_token(str(user_a.id))
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        sid = client.post("/ai-interview/start", json={"round_type": "technical", "max_questions": 3}).json()["session_id"]
+    finally:
+        app.dependency_overrides.clear()
+
+    lock = ai_interview_router._get_session_lock(sid)
+
+    async def _run_locked_check():
+        await lock.acquire()
+        try:
+            with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+                ws.send_json({"type": "auth", "token": token_a})
+                assert ws.receive_json()["type"] == "session_state"
+                ws.send_json({"type": "answer", "answer": "duplicate click"})
+                err = ws.receive_json()
+                assert err["type"] == "error"
+                assert err["code"] == "in_progress"
+        finally:
+            lock.release()
+
+    import asyncio
+    asyncio.run(_run_locked_check())

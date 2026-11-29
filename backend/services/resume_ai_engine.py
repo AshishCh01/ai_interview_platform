@@ -7,10 +7,10 @@ import random
 
 # PDF text extraction
 try:
-    from PyPDF2 import PdfReader
-    HAS_PYPDF2 = True
+    from pypdf import PdfReader
+    HAS_PYPDF = True
 except ImportError:
-    HAS_PYPDF2 = False
+    HAS_PYPDF = False
 
 from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
@@ -18,8 +18,8 @@ from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
 def extract_text_from_pdf(file_path: str) -> str:
     """Extract all text from a PDF file."""
-    if not HAS_PYPDF2:
-        raise RuntimeError("PyPDF2 is not installed. Run: pip install PyPDF2")
+    if not HAS_PYPDF:
+        raise RuntimeError("pypdf is not installed. Run: pip install pypdf")
 
     reader = PdfReader(file_path)
     text_parts = []

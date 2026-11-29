@@ -1,8 +1,12 @@
 from typing import Any, Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import Field, EmailStr
 from beanie import Document
 from pymongo import IndexModel, ASCENDING
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 class User(Document):
     email: str
@@ -11,7 +15,7 @@ class User(Document):
     hashed_password: Optional[str] = None
     google_id: Optional[str] = None
     is_active: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
     updated_at: Optional[datetime] = None
 
     class Settings:
@@ -40,7 +44,7 @@ class InterviewSession(Document):
     total_score: Optional[float] = None
     status: str = "in_progress"
     num_questions: int = 5
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
     finished_at: Optional[datetime] = None
 
     class Settings:
@@ -54,7 +58,7 @@ class SessionAnswer(Document):
     ai_score: float
     ai_feedback: str
     time_taken: Optional[int] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "session_answers"
@@ -71,7 +75,7 @@ class CodingSubmission(Document):
     passed_cases: int = 0
     total_cases: int = 0
     runtime_ms: Optional[int] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "coding_submissions"
@@ -91,7 +95,7 @@ class AIInterviewSession(Document):
     total_questions: int = 0
     avg_score: Optional[float] = None
     duration_secs: Optional[int] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
     completed_at: Optional[datetime] = None
 
     class Settings:
@@ -109,7 +113,7 @@ class AIInterviewMessage(Document):
     topic: Optional[str] = None
     difficulty: Optional[str] = None
     action: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "ai_interview_messages"
@@ -123,7 +127,7 @@ class Resume(Document):
     file_size: int
     version: int = 1
     is_active: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
     updated_at: Optional[datetime] = None
 
     class Settings:
@@ -165,7 +169,7 @@ class ResumeAnalysis(Document):
     target_role: Optional[str] = None
     target_company: Optional[str] = None
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "resume_analyses"
@@ -179,7 +183,7 @@ class ResumeInterviewQuestion(Document):
     difficulty: str
     source_section: Optional[str] = None
     source_detail: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "resume_interview_questions"
@@ -206,7 +210,7 @@ class ResumeOptimization(Document):
     company_tips: Optional[str] = None            # JSON list
     # PDF
     pdf_path: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "resume_optimizations"
@@ -221,7 +225,7 @@ class JobMatchReport(Document):
     top_match_score: Optional[float] = None
     hiring_probability: Optional[float] = None
     source: str = "fallback"
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "job_match_reports"
@@ -233,7 +237,7 @@ class SavedCompany(Document):
     company_name: str
     role: Optional[str] = None
     fit_score: Optional[float] = None
-    saved_at: datetime = Field(default_factory=datetime.utcnow)
+    saved_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
         name = "saved_companies"
@@ -242,13 +246,14 @@ class SavedCompany(Document):
 
 class RevokedToken(Document):
     token: str
-    revoked_at: datetime = Field(default_factory=datetime.utcnow)
+    revoked_at: datetime = Field(default_factory=_utc_now)
     expires_at: Optional[datetime] = None
 
     class Settings:
         name = "revoked_tokens"
         indexes = [
             IndexModel([("token", ASCENDING)], unique=True),
+            IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0),
         ]
 
 
