@@ -68,6 +68,7 @@ async def _generate_next_question(
             resume_context,
             experience_level=experience_level,
             job_description=job_description,
+            story_context=state.get("story_context"),
         )
         prompt = build_question_prompt(
             round_type=round_type,
@@ -79,6 +80,9 @@ async def _generate_next_question(
             difficulty=difficulty,
             action=action,
             action_reason=action_reason,
+            code_snapshot=state.get("code_snapshot"),
+            code_language=state.get("code_language"),
+            diagram_snapshot=state.get("diagram_snapshot"),
         )
 
         if should_stream:
@@ -170,6 +174,9 @@ async def evaluate_answer(
                 target_company=company,
                 target_role=role,
                 experience_level=experience_level,
+                code_snapshot=state.get("code_snapshot"),
+                code_language=state.get("code_language"),
+                diagram_snapshot=state.get("diagram_snapshot"),
             )
             raw = await gemini_service.generate_json_response(
                 prompt,

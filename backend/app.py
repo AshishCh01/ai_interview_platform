@@ -26,6 +26,7 @@ from backend.routers.ai_interview_router import router as ai_interview_router, w
 from backend.routers.resume_router import router as resume_router
 from backend.routers.roadmap_router import router as roadmap_router
 from backend.routers.job_matching_router import router as job_matching_router
+from backend.routers.stories_router import router as stories_router
 
 settings = get_settings()
 
@@ -86,6 +87,7 @@ app.include_router(ai_interview_ws_router)
 app.include_router(resume_router)
 app.include_router(roadmap_router)
 app.include_router(job_matching_router)
+app.include_router(stories_router)
 
 
 @app.get("/", tags=["Health"])

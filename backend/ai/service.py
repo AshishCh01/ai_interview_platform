@@ -47,6 +47,7 @@ async def start_interview(
     experience_level: Optional[str] = None,
     custom_skills: Optional[list[str]] = None,
     job_description: Optional[str] = None,
+    story_context: Optional[list[dict[str, Any]]] = None,
     resume_context: Optional[dict[str, Any]] = None,
     resume_source: Optional[str] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
@@ -102,6 +103,7 @@ async def start_interview(
         experience_level=norm_exp,
         resume_context=resume_context,
         job_description=job_description,
+        story_context=story_context,
         topics_plan=topics_plan,
         transport=transport,
     )
@@ -118,6 +120,7 @@ async def start_interview(
                 resume_context=resume_context,
                 experience_level=state["experience_level"],
                 job_description=state.get("job_description"),
+                story_context=state.get("story_context"),
             )
             prompt = build_question_prompt(
                 round_type=round_type,
@@ -184,6 +187,9 @@ async def next_turn(
     metrics_logger: Optional[MetricsLogger] = None,
     on_event: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     stream: bool = False,
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run one LangGraph agent turn: evaluate answer -> decide -> generate next question or finish."""
     t0 = time.perf_counter()
@@ -195,6 +201,12 @@ async def next_turn(
         "transport": transport,
         "metrics": {},
     }
+    if code_snapshot is not None:
+        turn_input["code_snapshot"] = str(code_snapshot)[:4000]
+    if code_language is not None:
+        turn_input["code_language"] = str(code_language)[:30]
+    if diagram_snapshot is not None:
+        turn_input["diagram_snapshot"] = diagram_snapshot
 
     run_config = {"configurable": {"on_event": on_event, "stream": stream}} if (on_event or stream) else None
     updated: InterviewState = await interview_graph.ainvoke(turn_input, config=run_config)

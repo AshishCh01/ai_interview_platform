@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -23,6 +23,7 @@ import {
   Layers,
   Loader2,
   Map as MapIcon,
+  Mic,
   Rocket,
   ShieldAlert,
   Sparkles,
@@ -336,6 +337,7 @@ function CompanyInitial({ name, accent }: { name: string; accent?: string }) {
 }
 
 export default function JobMatching() {
+  const navigate = useNavigate();
   const [role, setRole] = useState('SDE');
   const [exp, setExp] = useState('0');
   const [tab, setTab] = useState('overview');
@@ -450,6 +452,39 @@ export default function JobMatching() {
   };
 
   const savedSet = useMemo(() => new Set(favorites.map((f) => f.company)), [favorites]);
+
+  const launchTailoredMock = (co: {
+    company: string;
+    role: string;
+    tier?: string;
+    coding_level?: string;
+    matched_skills?: string[];
+    missing_skills?: string[];
+  }) => {
+    const yrs = Number(exp) || 0;
+    const expLevel =
+      yrs === 0 ? 'student_intern' : yrs <= 1 ? 'fresher' : yrs <= 4 ? 'mid' : 'senior';
+    const jdLines = [
+      `Target Company: ${co.company}`,
+      `Target Role: ${co.role || role}`,
+      co.tier ? `Company Tier: ${co.tier}` : null,
+      co.coding_level ? `Expected Technical Bar: ${co.coding_level}` : null,
+      co.matched_skills?.length ? `Candidate Strengths: ${co.matched_skills.join(', ')}` : null,
+      co.missing_skills?.length ? `Priority Skill Gaps to Probe: ${co.missing_skills.join(', ')}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const params = new URLSearchParams({
+      company: co.company,
+      role: co.role || role,
+      experience_level: expLevel,
+      questions: '5',
+    });
+    navigate(`/ai-interview/technical?${params.toString()}`, {
+      state: { jobDescription: jdLines },
+    });
+  };
 
   const toggleSaveCompany = async (co: { company: string; role: string; fit_score: number }) => {
     setSavingCompany(co.company);
@@ -1097,6 +1132,14 @@ export default function JobMatching() {
                               >
                                 <GitCompare className="size-3.5" />
                                 {inCompare ? 'Selected' : 'Compare'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                className="flex-1 h-8 text-xs"
+                                onClick={() => launchTailoredMock(co)}
+                              >
+                                <Mic className="size-3.5" />
+                                Launch Mock
                               </Button>
                             </div>
                           </CardContent>

@@ -9,6 +9,7 @@ import {
   Map,
   Target,
   BookOpen,
+  BookMarked,
   History,
   type LucideIcon,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/coding', label: 'Coding Prep', icon: Code2, keywords: ['dsa', 'leetcode', 'problems'] },
       { to: '/resume', label: 'Resume', icon: FileText, keywords: ['ats', 'pdf', 'optimize'] },
+      { to: '/story-vault', label: 'Story Vault', icon: BookMarked, keywords: ['star', 'behavioral', 'stories'] },
       { to: '/job-matching', label: 'Job Match', icon: Target, keywords: ['salary', 'fit', 'companies'] },
       { to: '/roadmap', label: 'Roadmap', icon: Map, keywords: ['study', 'plan', 'weeks'] },
     ],

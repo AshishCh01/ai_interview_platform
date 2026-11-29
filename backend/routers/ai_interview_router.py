@@ -19,7 +19,7 @@ from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
 from backend.auth.jwt_handler import verify_access_token
 from backend.core import gemini_service
-from backend.models import AIInterviewMessage, AIInterviewSession, User
+from backend.models import AIInterviewMessage, AIInterviewSession, BehavioralStory, User
 from backend.services.interview_export import render_interview_markdown, render_interview_pdf
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,10 @@ class StartRequest(BaseModel):
 class RespondRequest(BaseModel):
     session_id: str
     answer: str
+    delivery_metrics: Optional[dict[str, Any]] = None
+    code_snapshot: Optional[str] = Field(default=None, max_length=8000)
+    code_language: Optional[str] = Field(default=None, max_length=30)
+    diagram_snapshot: Optional[dict[str, Any]] = None
 
 
 class EndRequest(BaseModel):
@@ -111,12 +115,84 @@ def _reconstruct_state_from_session(
     return dict(state)
 
 
+def _sanitize_delivery_metrics(raw: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Normalize optional client-side speech/camera delivery telemetry safely."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    cleaned: dict[str, Any] = {}
+    for key in ("wpm", "filler_count", "pause_count", "word_count"):
+        val = raw.get(key)
+        if isinstance(val, (int, float)) and val >= 0:
+            cleaned[key] = int(round(val))
+    for key in ("avg_pause_secs", "composure_score"):
+        val = raw.get(key)
+        if isinstance(val, (int, float)) and val >= 0:
+            cleaned[key] = round(float(val), 1)
+    if not cleaned:
+        return None
+    if "composure_score" in cleaned:
+        cleaned["composure_score"] = max(0.0, min(100.0, cleaned["composure_score"]))
+    return cleaned
+
+
+def _compute_delivery_summary(answers: list[AIInterviewMessage], content_avg: float) -> Optional[dict[str, Any]]:
+    """Aggregate per-turn delivery telemetry into Content vs. Delivery report metrics."""
+    samples = [a.delivery_metrics for a in answers if isinstance(getattr(a, "delivery_metrics", None), dict) and a.delivery_metrics]
+    if not samples:
+        return None
+
+    wpms = [float(s["wpm"]) for s in samples if isinstance(s.get("wpm"), (int, float)) and s["wpm"] > 0]
+    pauses = [float(s["avg_pause_secs"]) for s in samples if isinstance(s.get("avg_pause_secs"), (int, float))]
+    composures = [float(s["composure_score"]) for s in samples if isinstance(s.get("composure_score"), (int, float))]
+    total_fillers = sum(int(s.get("filler_count") or 0) for s in samples)
+    total_words = sum(int(s.get("word_count") or 0) for s in samples)
+
+    avg_wpm = round(sum(wpms) / len(wpms), 1) if wpms else 0.0
+    avg_pause = round(sum(pauses) / len(pauses), 1) if pauses else 0.0
+    avg_composure = round(sum(composures) / len(composures), 1) if composures else None
+
+    # Delivery score: pace around 120-160 WPM + low filler rate + controlled pauses (+ composure if enabled)
+    wpm_score = 100.0
+    if avg_wpm > 0:
+        if 120 <= avg_wpm <= 160:
+            wpm_score = 100.0
+        elif avg_wpm < 120:
+            wpm_score = max(45.0, 100.0 - (120.0 - avg_wpm) * 0.7)
+        else:
+            wpm_score = max(45.0, 100.0 - (avg_wpm - 160.0) * 0.6)
+    else:
+        wpm_score = 72.0
+
+    filler_rate = (total_fillers / max(total_words, len(samples) * 20)) * 100.0
+    filler_score = max(35.0, 100.0 - filler_rate * 7.5)
+    pause_score = max(40.0, 100.0 - avg_pause * 9.0)
+
+    if avg_composure is not None:
+        delivery_score = round(wpm_score * 0.35 + filler_score * 0.3 + pause_score * 0.15 + avg_composure * 0.2, 1)
+    else:
+        delivery_score = round(wpm_score * 0.4 + filler_score * 0.35 + pause_score * 0.25, 1)
+
+    return {
+        "sample_count": len(samples),
+        "content_score": round(float(content_avg or 0), 1),
+        "delivery_score": delivery_score,
+        "avg_wpm": avg_wpm,
+        "total_fillers": total_fillers,
+        "avg_pause_secs": avg_pause,
+        "avg_composure_score": avg_composure,
+    }
+
+
 async def _process_answer_turn(
     session: AIInterviewSession,
     answer: str,
     transport: str = "rest",
     on_event: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     stream: bool = False,
+    delivery_metrics: Optional[dict[str, Any]] = None,
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run one LangGraph turn and persist candidate answer + next question to MongoDB."""
     clean_answer = (answer or "").strip()
@@ -141,7 +217,12 @@ async def _process_answer_turn(
         transport=transport,
         on_event=on_event,
         stream=stream,
+        code_snapshot=code_snapshot,
+        code_language=code_language,
+        diagram_snapshot=diagram_snapshot,
     )
+
+    clean_delivery = _sanitize_delivery_metrics(delivery_metrics)
 
     answer_msg = AIInterviewMessage(
         session_id=str(session.id),
@@ -153,6 +234,7 @@ async def _process_answer_turn(
         improvements=json.dumps(result.get("improvements", [])),
         topic=topic_answered,
         difficulty=diff_answered,
+        delivery_metrics=clean_delivery,
     )
     await answer_msg.insert()
 
@@ -226,11 +308,28 @@ async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]
                 "improvements": json.loads(a.improvements) if a.improvements else [],
                 "topic": getattr(a, "topic", None),
                 "difficulty": getattr(a, "difficulty", None),
+                "delivery_metrics": getattr(a, "delivery_metrics", None),
             }
         )
 
     trajectory = ai_service.end_interview(session.agent_state)
     agent_state = session.agent_state or {}
+    delivery_summary = _compute_delivery_summary(answers, float(avg or 0))
+    story_context = agent_state.get("story_context") or []
+    covered_competencies: list[str] = []
+    if story_context and session.round_type == "behavioral":
+        topics_blob = " ".join(
+            [str(k) for k in (trajectory.get("topics_covered") or {}).keys()]
+            + [str(a.get("topic") or "") + " " + str(a.get("answer") or "") for a in answer_data]
+        ).lower()
+        for item in story_context:
+            if isinstance(item, dict):
+                comp = str(item.get("competency") or "").strip()
+                title = str(item.get("title") or "").strip()
+                if comp and (comp.lower() in topics_blob or (title and title.lower() in topics_blob)):
+                    if comp not in covered_competencies:
+                        covered_competencies.append(comp)
+
     return {
         "session_id": str(session.id),
         "status": session.status,
@@ -247,6 +346,8 @@ async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]
         "action_history": trajectory["action_history"],
         "topics_covered": trajectory["topics_covered"],
         "final_difficulty": trajectory["final_difficulty"] or session.difficulty,
+        "delivery_summary": delivery_summary,
+        "covered_competencies": covered_competencies,
     }
 
 
@@ -330,6 +431,22 @@ async def start_interview(
     )
     await session.insert()
 
+    story_context: Optional[list[dict[str, Any]]] = None
+    if payload.round_type == "behavioral":
+        try:
+            stories = await BehavioralStory.find(BehavioralStory.user_id == uid).to_list()
+            if stories:
+                story_context = [
+                    {
+                        "id": str(getattr(s, "id", "")),
+                        "title": getattr(s, "title", ""),
+                        "competency": getattr(s, "competency", "General"),
+                    }
+                    for s in stories[:12]
+                ]
+        except Exception:
+            story_context = None
+
     res = await ai_service.start_interview(
         session_id=str(session.id),
         round_type=payload.round_type,
@@ -346,6 +463,7 @@ async def start_interview(
         experience_level=payload.experience_level,
         custom_skills=payload.custom_skills,
         job_description=payload.job_description,
+        story_context=story_context,
         resume_context=pre_resolved_ctx,
         resume_source=pre_resolved_source,
         transport="rest",
@@ -402,7 +520,16 @@ async def respond(
             raise HTTPException(400, "Session already completed")
 
         try:
-            turn = await _process_answer_turn(session, payload.answer, transport="rest", stream=False)
+            turn = await _process_answer_turn(
+                session,
+                payload.answer,
+                transport="rest",
+                stream=False,
+                delivery_metrics=payload.delivery_metrics,
+                code_snapshot=payload.code_snapshot,
+                code_language=payload.code_language,
+                diagram_snapshot=payload.diagram_snapshot,
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
@@ -869,6 +996,10 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                             transport="ws",
                             on_event=safe_send_event,
                             stream=True,
+                            delivery_metrics=msg.get("delivery_metrics") if isinstance(msg.get("delivery_metrics"), dict) else None,
+                            code_snapshot=str(msg.get("code_snapshot")) if msg.get("code_snapshot") is not None else None,
+                            code_language=str(msg.get("code_language")) if msg.get("code_language") is not None else None,
+                            diagram_snapshot=msg.get("diagram_snapshot") if isinstance(msg.get("diagram_snapshot"), dict) else None,
                         )
                     except Exception as exc:
                         logger.exception("WebSocket turn error for session %s", session_id)
