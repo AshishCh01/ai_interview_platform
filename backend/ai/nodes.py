@@ -61,6 +61,7 @@ async def _generate_next_question(state: InterviewState) -> dict[str, Any]:
             topic=topic,
             action=action,
             difficulty=difficulty,
+            resume_context=resume_context,
         )
         question_text = fb["question"]
         source = "fallback"
