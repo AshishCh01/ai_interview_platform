@@ -37,7 +37,9 @@ try:
 except ImportError:
     HAS_REPORTLAB = False
 
-OUTPUT_DIR   = Path("uploads/optimized_resumes")
+from backend.core.config import PROJECT_ROOT
+
+OUTPUT_DIR   = PROJECT_ROOT / "uploads" / "optimized_resumes"
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates" / "resume"
 
 TEMPLATE_MAP = {
