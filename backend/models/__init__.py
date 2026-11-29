@@ -3,6 +3,7 @@
 from backend.models.documents import (
     AIInterviewMessage,
     AIInterviewSession,
+    BehavioralStory,
     CodingDraft,
     CodingSubmission,
     InterviewSession,
@@ -35,6 +36,7 @@ __all__ = [
     "AIInterviewMessage",
     "AIInterviewSession",
     "AccessTokenResponse",
+    "BehavioralStory",
     "CodingDraft",
     "CodingSubmission",
     "InterviewSession",

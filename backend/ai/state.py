@@ -103,6 +103,10 @@ class InterviewState(TypedDict, total=False):
 
     resume_context: Optional[dict[str, Any]]
     job_description: Optional[str]
+    story_context: Optional[list[dict[str, Any]]]
+    code_snapshot: Optional[str]
+    code_language: Optional[str]
+    diagram_snapshot: Optional[dict[str, Any]]
     experience_level: str
     force_end: bool
     should_end: bool
@@ -166,6 +170,7 @@ def create_initial_state(
     experience_level: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
     job_description: Optional[str] = None,
+    story_context: Optional[list[dict[str, Any]]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> InterviewState:
@@ -216,6 +221,10 @@ def create_initial_state(
         question_source="fallback",
         resume_context=resume_context,
         job_description=sanitize_job_description(job_description),
+        story_context=story_context,
+        code_snapshot=None,
+        code_language=None,
+        diagram_snapshot=None,
         experience_level=norm_exp,
         force_end=False,
         should_end=False,
@@ -251,6 +260,10 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     data.setdefault("action_reason", "")
     data.setdefault("action_history", [data["action"]])
     data.setdefault("job_description", None)
+    data.setdefault("story_context", None)
+    data.setdefault("code_snapshot", None)
+    data.setdefault("code_language", None)
+    data.setdefault("diagram_snapshot", None)
     data.setdefault("force_end", False)
     data.setdefault("should_end", False)
     data.setdefault("metrics", {})

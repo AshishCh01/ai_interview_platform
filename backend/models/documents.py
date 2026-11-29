@@ -133,6 +133,7 @@ class AIInterviewMessage(Document):
     topic: Optional[str] = None
     difficulty: Optional[str] = None
     action: Optional[str] = None
+    delivery_metrics: Optional[dict[str, Any]] = None
     created_at: datetime = Field(default_factory=_utc_now)
 
     class Settings:
@@ -293,9 +294,27 @@ class RevokedToken(Document):
         ]
 
 
+class BehavioralStory(Document):
+    user_id: str
+    title: str
+    competency: str = "General"
+    situation: str = ""
+    task: str = ""
+    action: str = ""
+    result: str = ""
+    impact_metrics: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+    class Settings:
+        name = "behavioral_stories"
+        indexes = ["user_id", "competency"]
+
+
 __beanie_models__ = [
     User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft,
-    AIInterviewSession, AIInterviewMessage, Resume, ResumeAnalysis,
+    AIInterviewSession, AIInterviewMessage, BehavioralStory, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
     JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,
 ]

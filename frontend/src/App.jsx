@@ -17,6 +17,7 @@ const AIInterviewRoom = lazy(() => import('./pages/AIInterviewRoom'));
 const PracticeInterview = lazy(() => import('./pages/PracticeInterview'));
 const InterviewHistory = lazy(() => import('./pages/InterviewHistory'));
 const CodingProblems = lazy(() => import('./pages/CodingProblems'));
+const StoryVault = lazy(() => import('./pages/StoryVault'));
 const EmotionDetection = lazy(() => import('./pages/EmotionDetection'));
 const ResumeUpload = lazy(() => import('./pages/ResumeUpload'));
 const ResumeAnalysis = lazy(() => import('./pages/ResumeAnalysis'));
@@ -57,6 +58,7 @@ function AppRoutes() {
         <Route path="/resume/:id/analysis" element={<ProtectedRoute><ResumeAnalysis /></ProtectedRoute>} />
         <Route path="/roadmap" element={<ProtectedRoute><Roadmap /></ProtectedRoute>} />
         <Route path="/job-matching" element={<ProtectedRoute><JobMatching /></ProtectedRoute>} />
+        <Route path="/story-vault" element={<ProtectedRoute><StoryVault /></ProtectedRoute>} />
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </Suspense>

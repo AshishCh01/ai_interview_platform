@@ -410,6 +410,70 @@ def _format_jd_block(
     )
 
 
+def _format_technical_artifacts(
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
+) -> str:
+    """Render candidate code editor or system design whiteboard state compactly for prompts."""
+    blocks: list[str] = []
+    if code_snapshot and str(code_snapshot).strip():
+        lang = (code_language or "python").strip().lower()
+        code_trimmed = str(code_snapshot).strip()[:2500]
+        blocks.append(f"\n\n### Candidate Code Workspace ({lang})\n```{lang}\n{code_trimmed}\n```")
+
+    if isinstance(diagram_snapshot, dict):
+        nodes = diagram_snapshot.get("nodes") or []
+        edges = diagram_snapshot.get("edges") or []
+        summary = str(diagram_snapshot.get("summary") or "").strip()
+        if nodes or edges or summary:
+            node_labels = [
+                f"{n.get('label', n.get('type', 'Node'))} ({n.get('type', 'component')})"
+                for n in nodes[:20]
+                if isinstance(n, dict)
+            ]
+            node_by_id = {
+                str(n.get("id")): str(n.get("label", n.get("type", "Node")))
+                for n in nodes
+                if isinstance(n, dict) and n.get("id")
+            }
+            edge_labels = [
+                f"{node_by_id.get(str(e.get('from')), e.get('from', '?'))} -> "
+                f"{node_by_id.get(str(e.get('to')), e.get('to', '?'))}"
+                + (f" [{e.get('label')}]" if e.get("label") else "")
+                for e in edges[:25]
+                if isinstance(e, dict)
+            ]
+            parts = []
+            if node_labels:
+                parts.append(f"Components ({len(nodes)}): {', '.join(node_labels)}")
+            if edge_labels:
+                parts.append(f"Connections ({len(edges)}): {'; '.join(edge_labels)}")
+            if summary:
+                parts.append(f"Notes: {summary[:400]}")
+            blocks.append("\n\n### Candidate Architecture Whiteboard\n" + "\n".join(parts))
+
+    return "".join(blocks)
+
+
+def _format_story_context(story_context: Optional[list[dict[str, Any]]] = None, round_type: str = "") -> str:
+    """Expose prepared STAR story themes softly during behavioral rounds."""
+    if round_type != "behavioral" or not story_context:
+        return ""
+    lines = []
+    for item in story_context[:8]:
+        if isinstance(item, dict) and item.get("title"):
+            comp = item.get("competency") or "General"
+            lines.append(f"- [{comp}] {str(item['title'])[:80]}")
+    if not lines:
+        return ""
+    return (
+        "\n\n## Candidate STAR Story Competencies Available\n"
+        + "\n".join(lines)
+        + "\nProbe concrete STAR details (Situation, Task, Action, quantifiable Result) and rotate competencies across turns."
+    )
+
+
 def build_system_prompt(
     company: Optional[str],
     role: Optional[str],
@@ -418,12 +482,14 @@ def build_system_prompt(
     resume_context: Optional[dict[str, Any]] = None,
     experience_level: str = "fresher",
     job_description: Optional[str] = None,
+    story_context: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     profile = get_company_profile(company)
     role_ctx = get_role_context(role)
     diff = difficulty or (profile["difficulty"] if profile else "Intermediate")
     resume_block = _format_resume_block(resume_context)
     jd_block = _format_jd_block(job_description, resume_context)
+    story_block = _format_story_context(story_context, round_type)
     exp_note = EXPERIENCE_GUIDANCE.get(experience_level or "fresher", EXPERIENCE_GUIDANCE["fresher"])
     grill_note = (
         "\n\n## Resume & Project Deep-Dive Focus\n"
@@ -437,7 +503,7 @@ def build_system_prompt(
         return (
             f"You are a professional {round_type} interviewer. Ask one clear, focused question.\n"
             f"Role focus: {role_ctx}. Difficulty: {diff}.\n"
-            f"{exp_note}{grill_note}{resume_block}{jd_block}"
+            f"{exp_note}{grill_note}{resume_block}{jd_block}{story_block}"
         )
 
     focus_map = {
@@ -467,7 +533,7 @@ Difficulty Level: {diff}
 {role_ctx}
 
 ## Signature {company} Topics
-{', '.join(profile['signature_topics'])}{grill_note}{resume_block}{jd_block}
+{', '.join(profile['signature_topics'])}{grill_note}{resume_block}{jd_block}{story_block}
 
 ## Rules
 1. Ask exactly ONE focused question — no multiple questions at once
@@ -498,10 +564,18 @@ def build_question_prompt(
     difficulty: str = "medium",
     action: str = "start",
     action_reason: str = "",
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
 ) -> str:
     chosen_topic = topic or pick_topic(company or "default", round_type, question_num)
     history_text = "\n".join(
         f"{m['role'].title()}: {m['content']}" for m in conversation_history[-6:]
+    )
+    artifact_block = _format_technical_artifacts(
+        code_snapshot=code_snapshot,
+        code_language=code_language,
+        diagram_snapshot=diagram_snapshot,
     )
 
     if question_num == 1 or not history_text:
@@ -520,7 +594,7 @@ def build_question_prompt(
     directive = _ACTION_INSTRUCTIONS.get(action, _ACTION_INSTRUCTIONS["ask_same"])
     reason_line = f"\nAgent rationale: {action_reason}" if action_reason else ""
     return f"""Interview so far:
-{history_text}
+{history_text}{artifact_block}
 
 Ask question #{question_num}.
 - Topic: {chosen_topic}
@@ -536,6 +610,9 @@ def build_scoring_prompt(
     target_company: Optional[str] = None,
     target_role: Optional[str] = None,
     experience_level: str = "fresher",
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
 ) -> str:
     profile = get_company_profile(target_company)
     company_ctx = (
@@ -578,10 +655,16 @@ def build_scoring_prompt(
         )
         calibration_note = "\nCalibration: Expect deep architectural reasoning, scalability, and failure-mode awareness."
 
+    artifact_block = _format_technical_artifacts(
+        code_snapshot=code_snapshot,
+        code_language=code_language,
+        diagram_snapshot=diagram_snapshot,
+    )
+
     return f"""{persona}
 
 Question: {question}
-Candidate's Answer: {answer}
+Candidate's Answer: {answer}{artifact_block}
 
 Round type: {round_type}{calibration_note}{company_ctx}{lp_note}
 

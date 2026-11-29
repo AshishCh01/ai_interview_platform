@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Volume2,
@@ -22,6 +22,11 @@ import {
   Loader2,
   Briefcase,
   Download,
+  Code2,
+  BookMarked,
+  ChevronDown,
+  ChevronUp,
+  Activity,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -33,6 +38,13 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import { PageHeader, MetricCard, StatusBadge, ErrorState } from '@/components/shared';
 import { AnswerCoachingActions } from '@/components/shared/AnswerCoachingActions';
+import { DeliveryTelemetryStrip } from '@/components/interview/DeliveryTelemetryStrip';
+import {
+  SystemDesignWhiteboard,
+  type DiagramSnapshot,
+} from '@/components/interview/SystemDesignWhiteboard';
+import { useSpeechDelivery } from '@/hooks/useSpeechDelivery';
+import { useFacialPresence } from '@/hooks/useFacialPresence';
 import { downloadSessionExport } from '@/lib/interviewCoaching';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -40,6 +52,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
+
+const MonacoEditor = lazy(() => import('@monaco-editor/react'));
+
+const CODE_TEMPLATES: Record<'python' | 'javascript' | 'typescript', string> = {
+  python: 'def solve(*args):\n    # Write your approach here\n    pass\n',
+  javascript: 'function solve(...args) {\n  // Write your approach here\n}\n',
+  typescript: 'function solve(...args: unknown[]): unknown {\n  // Write your approach here\n  return null;\n}\n',
+};
 
 const ROUND_TITLES: Record<string, string> = {
   hr: 'HR Interview',
@@ -81,6 +101,33 @@ interface SummaryAnswer {
   improvements: string[];
   topic?: string | null;
   difficulty?: string | null;
+  delivery_metrics?: {
+    wpm?: number;
+    filler_count?: number;
+    avg_pause_secs?: number;
+    composure_score?: number;
+  } | null;
+}
+
+interface DeliverySummary {
+  sample_count: number;
+  content_score: number;
+  delivery_score: number;
+  avg_wpm: number;
+  total_fillers: number;
+  avg_pause_secs: number;
+  avg_composure_score: number | null;
+}
+
+interface StarStoryRef {
+  id: string;
+  title: string;
+  competency: string;
+  situation: string;
+  task: string;
+  action: string;
+  result: string;
+  impact_metrics?: string;
 }
 
 interface InterviewSummary {
@@ -94,6 +141,8 @@ interface InterviewSummary {
   action_history: string[];
   topics_covered: Record<string, number>;
   final_difficulty?: string;
+  delivery_summary?: DeliverySummary | null;
+  covered_competencies?: string[];
 }
 
 function diffTone(d?: string | null): 'success' | 'warning' | 'danger' | 'neutral' {
@@ -151,8 +200,6 @@ export default function AIInterviewRoom() {
   const [loading, setLoading] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [micError, setMicError] = useState('');
-  const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [timer, setTimer] = useState(0);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
@@ -160,6 +207,21 @@ export default function AIInterviewRoom() {
   const [results, setResults] = useState<InterviewSummary | null>(null);
   const [exportingFmt, setExportingFmt] = useState<'pdf' | 'md' | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
+
+  // Unified technical & delivery workspace state
+  const [codeLang, setCodeLang] = useState<'python' | 'javascript' | 'typescript'>('python');
+  const [codeValue, setCodeValue] = useState(CODE_TEMPLATES.python);
+  const [diagramSnapshot, setDiagramSnapshot] = useState<DiagramSnapshot | null>(null);
+  const [starStories, setStarStories] = useState<StarStoryRef[]>([]);
+  const [storiesOpen, setStoriesOpen] = useState(true);
+  const [expandedStoryId, setExpandedStoryId] = useState<string | null>(null);
+
+  const speech = useSpeechDelivery({
+    onFinalSegment: (text) => {
+      setInput((prev) => (prev ? `${prev.trimEnd()} ${text}` : text));
+    },
+  });
+  const facial = useFacialPresence();
 
   // Agent state displayed in panel
   const [currentTopic, setCurrentTopic] = useState('');
@@ -176,7 +238,6 @@ export default function AIInterviewRoom() {
   );
 
   const chatRef = useRef<HTMLDivElement | null>(null);
-  const recogRef = useRef<any>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,7 +267,6 @@ export default function AIInterviewRoom() {
       unmountedRef.current = true;
       if (timerRef.current) clearInterval(timerRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      recogRef.current?.stop();
       window.speechSynthesis?.cancel();
       if (wsRef.current) {
         wsRef.current.onclose = null;
@@ -214,6 +274,18 @@ export default function AIInterviewRoom() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (roundType !== 'behavioral') return;
+    authFetch('/stories')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.stories)) {
+          setStarStories(data.stories);
+        }
+      })
+      .catch(() => {});
+  }, [roundType]);
 
   useEffect(() => {
     chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight, behavior: 'smooth' });
@@ -235,47 +307,10 @@ export default function AIInterviewRoom() {
   );
 
   const toggleMic = () => {
-    setMicError('');
-    if (listening) {
-      recogRef.current?.stop();
-      setListening(false);
-      return;
-    }
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      setMicError('Voice dictation requires a browser with Web Speech API support (e.g. Chrome or Edge).');
-      return;
-    }
-    const recog = new SR();
-    recog.continuous = true;
-    recog.interimResults = true;
-    recog.lang = 'en-US';
-    let finalText = input ? `${input.trimEnd()} ` : '';
-    recog.onresult = (e: any) => {
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalText += `${e.results[i][0].transcript} `;
-        else interim += e.results[i][0].transcript;
-      }
-      setInput(finalText + interim);
-    };
-    recog.onend = () => setListening(false);
-    recog.onerror = (e: any) => {
-      setListening(false);
-      if (e.error !== 'no-speech') {
-        setMicError(
-          e.error === 'not-allowed'
-            ? 'Microphone permission denied. Allow microphone access or type your answer below.'
-            : `Microphone error: ${e.error}`,
-        );
-      }
-    };
-    recogRef.current = recog;
-    try {
-      recog.start();
-      setListening(true);
-    } catch {
-      setMicError('Could not start microphone dictation.');
+    if (speech.listening) {
+      speech.stopListening();
+    } else {
+      speech.startListening();
     }
   };
 
@@ -612,12 +647,51 @@ export default function AIInterviewRoom() {
     startSession();
   }, [startSession]);
 
-  const submitViaRest = async (answerText: string) => {
+  const buildTurnAttachments = () => {
+    const turnSnap = speech.getTurnSnapshot();
+    const hasSpeech = turnSnap.word_count > 0;
+    const hasCam = facial.streaming || facial.composureScore !== null;
+    const delivery_metrics =
+      hasSpeech || hasCam
+        ? {
+            ...(hasSpeech
+              ? {
+                  wpm: turnSnap.wpm,
+                  filler_count: turnSnap.filler_count,
+                  pause_count: turnSnap.pause_count,
+                  avg_pause_secs: turnSnap.avg_pause_secs,
+                  word_count: turnSnap.word_count,
+                }
+              : {}),
+            ...(facial.composureScore !== null ? { composure_score: facial.composureScore } : {}),
+          }
+        : undefined;
+
+    const code_snapshot =
+      roundType === 'dsa' && codeValue.trim() ? codeValue : undefined;
+    const code_language = roundType === 'dsa' ? codeLang : undefined;
+    const diagram_snapshot =
+      roundType === 'system_design' && diagramSnapshot ? diagramSnapshot : undefined;
+
+    return { delivery_metrics, code_snapshot, code_language, diagram_snapshot };
+  };
+
+  const submitViaRest = async (
+    answerText: string,
+    attachments: ReturnType<typeof buildTurnAttachments>,
+  ) => {
     setStatusText('Evaluating answer via REST…');
     try {
       const res = await authFetch('/ai-interview/respond', {
         method: 'POST',
-        body: JSON.stringify({ session_id: sessionId, answer: answerText }),
+        body: JSON.stringify({
+          session_id: sessionId,
+          answer: answerText,
+          ...(attachments.delivery_metrics ? { delivery_metrics: attachments.delivery_metrics } : {}),
+          ...(attachments.code_snapshot ? { code_snapshot: attachments.code_snapshot } : {}),
+          ...(attachments.code_language ? { code_language: attachments.code_language } : {}),
+          ...(attachments.diagram_snapshot ? { diagram_snapshot: attachments.diagram_snapshot } : {}),
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -675,18 +749,23 @@ export default function AIInterviewRoom() {
     }
   };
 
-  const submitAnswer = async () => {
-    if (!input.trim() || loading || !sessionId) return;
-    if (listening) {
-      recogRef.current?.stop();
-      setListening(false);
+  const submitAnswer = async (overrideAnswer?: string) => {
+    const rawText = typeof overrideAnswer === 'string' ? overrideAnswer : input;
+    if (!rawText.trim() || loading || !sessionId) return;
+    if (speech.listening) {
+      speech.stopListening();
     }
     window.speechSynthesis?.cancel();
 
-    const answerText = input.trim();
+    const attachments = buildTurnAttachments();
+    const answerText = rawText.trim();
     setErrorMsg('');
     setMessages((prev) => [...prev, { role: 'user', content: answerText }]);
-    setInput('');
+    if (typeof overrideAnswer !== 'string') {
+      setInput('');
+    }
+    speech.resetMetrics();
+    facial.resetTimeline();
     setLoading(true);
     streamingRef.current = false;
 
@@ -694,14 +773,23 @@ export default function AIInterviewRoom() {
     if (!forceRest && ws && ws.readyState === WebSocket.OPEN) {
       try {
         setStatusText('Evaluating answer…');
-        ws.send(JSON.stringify({ type: 'answer', answer: answerText }));
+        ws.send(
+          JSON.stringify({
+            type: 'answer',
+            answer: answerText,
+            ...(attachments.delivery_metrics ? { delivery_metrics: attachments.delivery_metrics } : {}),
+            ...(attachments.code_snapshot ? { code_snapshot: attachments.code_snapshot } : {}),
+            ...(attachments.code_language ? { code_language: attachments.code_language } : {}),
+            ...(attachments.diagram_snapshot ? { diagram_snapshot: attachments.diagram_snapshot } : {}),
+          }),
+        );
         return;
       } catch {
         setWsStatus('rest_fallback');
       }
     }
 
-    await submitViaRest(answerText);
+    await submitViaRest(answerText, attachments);
   };
 
   const endEarly = async () => {
@@ -858,6 +946,76 @@ export default function AIInterviewRoom() {
                     {Object.entries(topicsCovered).map(([topicName, count]) => (
                       <StatusBadge key={topicName} tone="neutral">
                         {topicName} ({count})
+                      </StatusBadge>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {(results.delivery_summary || (results.covered_competencies && results.covered_competencies.length > 0)) && (
+            <Card className="shadow-none">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-medium flex items-center gap-2">
+                  <Activity className="size-4 text-primary" />
+                  Content vs. Delivery Telemetry
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Comparison between answer substance and spoken / camera delivery metrics across {results.delivery_summary?.sample_count ?? 0} tracked turns
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {results.delivery_summary && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Content Score</p>
+                      <p className="text-lg font-semibold tabular-nums text-foreground mt-0.5">
+                        {results.delivery_summary.content_score}/100
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Delivery Score</p>
+                      <p className="text-lg font-semibold tabular-nums text-primary mt-0.5">
+                        {results.delivery_summary.delivery_score}/100
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Avg Cadence</p>
+                      <p className="text-lg font-semibold tabular-nums text-foreground mt-0.5">
+                        {results.delivery_summary.avg_wpm > 0 ? `${results.delivery_summary.avg_wpm} WPM` : '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Total Fillers</p>
+                      <p className="text-lg font-semibold tabular-nums text-foreground mt-0.5">
+                        {results.delivery_summary.total_fillers}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Avg Long Pause</p>
+                      <p className="text-lg font-semibold tabular-nums text-foreground mt-0.5">
+                        {results.delivery_summary.avg_pause_secs}s
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-muted-foreground">Composure</p>
+                      <p className="text-lg font-semibold tabular-nums text-foreground mt-0.5">
+                        {results.delivery_summary.avg_composure_score !== null
+                          ? `${results.delivery_summary.avg_composure_score}%`
+                          : 'Off'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {results.covered_competencies && results.covered_competencies.length > 0 && (
+                  <div className="pt-2 border-t border-border/60 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground font-medium">STAR Competencies Practiced:</span>
+                    {results.covered_competencies.map((comp) => (
+                      <StatusBadge key={comp} tone="success">
+                        <CheckCircle2 className="size-3" />
+                        {comp}
                       </StatusBadge>
                     ))}
                   </div>
@@ -1051,6 +1209,25 @@ export default function AIInterviewRoom() {
 
         <Progress value={progressPct} aria-label="Interview question progress" className="h-1.5" />
 
+        <DeliveryTelemetryStrip
+          speechSupported={speech.supported}
+          listening={speech.listening}
+          wpm={speech.wpm}
+          fillerCount={speech.fillerCount}
+          longPauses={speech.longPauses}
+          interimText={speech.currentText}
+          speechError={speech.errorMsg}
+          onToggleMic={toggleMic}
+          camStreaming={facial.streaming}
+          camLoading={facial.modelsState === 'loading'}
+          faceDetected={facial.faceDetected}
+          composureScore={facial.composureScore}
+          dominantEmotion={facial.dominant.name}
+          camError={facial.errorMsg}
+          videoRef={facial.videoRef}
+          onToggleCam={() => (facial.streaming ? facial.stopCamera() : facial.startCamera())}
+        />
+
         {errorMsg && (
           <ErrorState
             title="Session notice"
@@ -1059,10 +1236,15 @@ export default function AIInterviewRoom() {
           />
         )}
 
-        {/* Two-column Interview Workspace */}
+        {/* Adaptive Interview Workspace (split-screen for DSA & System Design) */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Transcript + Composer */}
-          <div className="lg:col-span-8 flex flex-col rounded-xl border border-border bg-card overflow-hidden">
+          <div
+            className={cn(
+              'flex flex-col rounded-xl border border-border bg-card overflow-hidden',
+              roundType === 'dsa' || roundType === 'system_design' ? 'lg:col-span-6' : 'lg:col-span-8',
+            )}
+          >
             <div
               ref={chatRef}
               className="flex-1 min-h-[380px] max-h-[58vh] overflow-y-auto p-4 sm:p-5 space-y-4"
@@ -1163,24 +1345,24 @@ export default function AIInterviewRoom() {
 
             {/* Answer Composer */}
             <div className="border-t border-border bg-background/60 p-4 space-y-2.5">
-              {micError && (
+              {speech.errorMsg && (
                 <div className="flex items-center gap-2 text-xs text-destructive">
                   <AlertCircle className="size-3.5 shrink-0" />
-                  <span>{micError}</span>
+                  <span>{speech.errorMsg}</span>
                 </div>
               )}
 
               <div className="flex items-end gap-2">
                 <Button
                   type="button"
-                  variant={listening ? 'destructive' : 'outline'}
+                  variant={speech.listening ? 'destructive' : 'outline'}
                   size="icon"
                   onClick={toggleMic}
-                  aria-label={listening ? 'Stop voice recording' : 'Start voice dictation'}
-                  title={listening ? 'Stop recording' : 'Voice input'}
+                  aria-label={speech.listening ? 'Stop voice recording' : 'Start voice dictation'}
+                  title={speech.listening ? 'Stop recording' : 'Voice input'}
                   className="shrink-0"
                 >
-                  {listening ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                  {speech.listening ? <MicOff className="size-4" /> : <Mic className="size-4" />}
                 </Button>
 
                 <Textarea
@@ -1194,7 +1376,7 @@ export default function AIInterviewRoom() {
                     }
                   }}
                   placeholder={
-                    listening
+                    speech.listening
                       ? 'Listening… speak your answer or click mic to stop'
                       : 'Write your answer (Enter to send, Shift+Enter for new line)…'
                   }
@@ -1204,7 +1386,7 @@ export default function AIInterviewRoom() {
 
                 <Button
                   type="button"
-                  onClick={submitAnswer}
+                  onClick={() => submitAnswer()}
                   disabled={!input.trim() || loading || !sessionId}
                   className="shrink-0"
                 >
@@ -1215,8 +1397,174 @@ export default function AIInterviewRoom() {
             </div>
           </div>
 
+          {roundType === 'dsa' && (
+            <div className="lg:col-span-6 rounded-xl border border-border bg-card flex flex-col overflow-hidden min-h-[460px]">
+              <div className="px-3.5 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+                <div className="flex items-center gap-2">
+                  <Code2 className="size-4 text-primary" />
+                  <span className="text-xs font-semibold text-foreground">Live DSA Editor</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="Code language"
+                    value={codeLang}
+                    onChange={(e) => {
+                      const nextLang = e.target.value as 'python' | 'javascript' | 'typescript';
+                      const prevTemplate = CODE_TEMPLATES[codeLang];
+                      setCodeLang(nextLang);
+                      if (!codeValue.trim() || codeValue === prevTemplate) {
+                        setCodeValue(CODE_TEMPLATES[nextLang]);
+                      }
+                    }}
+                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="python">Python</option>
+                    <option value="javascript">JavaScript</option>
+                    <option value="typescript">TypeScript</option>
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    disabled={loading || !sessionId || !codeValue.trim()}
+                    onClick={() =>
+                      submitAnswer(
+                        input.trim() ||
+                          `Here is my ${codeLang} solution. Please review correctness, time/space complexity, and edge cases.`,
+                      )
+                    }
+                  >
+                    <Send className="size-3.5" />
+                    Send Code Context
+                  </Button>
+                </div>
+              </div>
+              <div className="h-[410px] w-full">
+                <Suspense
+                  fallback={
+                    <div className="h-full flex items-center justify-center text-xs text-muted-foreground gap-2">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading code editor…
+                    </div>
+                  }
+                >
+                  <MonacoEditor
+                    height="410px"
+                    language={codeLang}
+                    theme="vs-dark"
+                    value={codeValue}
+                    onChange={(val) => setCodeValue(val || '')}
+                    options={{
+                      minimap: { enabled: false },
+                      fontSize: 13,
+                      lineNumbersMinChars: 3,
+                      scrollBeyondLastLine: false,
+                      automaticLayout: true,
+                    }}
+                  />
+                </Suspense>
+              </div>
+            </div>
+          )}
+
+          {roundType === 'system_design' && (
+            <div className="lg:col-span-6">
+              <SystemDesignWhiteboard
+                disabled={loading || !sessionId}
+                onChange={setDiagramSnapshot}
+                onSendSnapshot={() =>
+                  submitAnswer(
+                    input.trim() ||
+                      'I have updated the system architecture diagram. Please critique scalability, bottlenecks, and trade-offs.',
+                  )
+                }
+              />
+            </div>
+          )}
+
           {/* Visible Agent State Panel */}
-          <aside className="lg:col-span-4 space-y-4">
+          <aside
+            className={cn(
+              'space-y-4',
+              roundType === 'dsa' || roundType === 'system_design' ? 'lg:col-span-12' : 'lg:col-span-4',
+            )}
+          >
+            {roundType === 'behavioral' && (
+              <Card className="shadow-none">
+                <CardHeader className="pb-2">
+                  <button
+                    type="button"
+                    onClick={() => setStoriesOpen((v) => !v)}
+                    className="flex items-center justify-between w-full text-left"
+                  >
+                    <span className="text-sm font-medium flex items-center gap-2">
+                      <BookMarked className="size-4 text-primary" />
+                      Your STAR Stories ({starStories.length})
+                    </span>
+                    {storiesOpen ? (
+                      <ChevronUp className="size-4 text-muted-foreground" />
+                    ) : (
+                      <ChevronDown className="size-4 text-muted-foreground" />
+                    )}
+                  </button>
+                </CardHeader>
+                {storiesOpen && (
+                  <CardContent className="space-y-2 text-xs pt-1">
+                    {starStories.length === 0 ? (
+                      <div className="rounded-md border border-border bg-muted/30 p-2.5 space-y-1.5">
+                        <p className="text-muted-foreground">
+                          No STAR stories saved yet. Save reusable Situation–Task–Action–Result notes for quick recall.
+                        </p>
+                        <Link to="/story-vault" className="text-primary font-medium hover:underline inline-flex items-center gap-1">
+                          Open Story Vault <ArrowUpRight className="size-3" />
+                        </Link>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                        {starStories.map((story) => {
+                          const isOpen = expandedStoryId === story.id;
+                          return (
+                            <div
+                              key={story.id}
+                              className="rounded-md border border-border bg-muted/20 p-2.5 space-y-1.5"
+                            >
+                              <button
+                                type="button"
+                                className="w-full text-left flex items-start justify-between gap-2"
+                                onClick={() => setExpandedStoryId(isOpen ? null : story.id)}
+                              >
+                                <div>
+                                  <StatusBadge tone="accent" className="mb-1">
+                                    {story.competency}
+                                  </StatusBadge>
+                                  <p className="font-medium text-foreground">{story.title}</p>
+                                </div>
+                                {isOpen ? (
+                                  <ChevronUp className="size-3.5 text-muted-foreground shrink-0 mt-1" />
+                                ) : (
+                                  <ChevronDown className="size-3.5 text-muted-foreground shrink-0 mt-1" />
+                                )}
+                              </button>
+                              {isOpen && (
+                                <div className="space-y-1 text-[11px] text-muted-foreground border-t border-border/60 pt-1.5">
+                                  {story.situation && <p><strong className="text-foreground">S:</strong> {story.situation}</p>}
+                                  {story.task && <p><strong className="text-foreground">T:</strong> {story.task}</p>}
+                                  {story.action && <p><strong className="text-foreground">A:</strong> {story.action}</p>}
+                                  {story.result && <p><strong className="text-foreground">R:</strong> {story.result}</p>}
+                                  {story.impact_metrics && (
+                                    <p className="text-success font-medium">Impact: {story.impact_metrics}</p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </CardContent>
+                )}
+              </Card>
+            )}
             <Card className="shadow-none">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm font-medium flex items-center gap-2">

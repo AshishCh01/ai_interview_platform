@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -32,26 +32,7 @@ import {
 } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { cn } from '@/lib/utils';
-
-const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
-
-const EMOTIONS = [
-  'neutral',
-  'happy',
-  'surprised',
-  'sad',
-  'fearful',
-  'angry',
-  'disgusted',
-] as const;
-
-type EmotionKey = (typeof EMOTIONS)[number];
-
-interface TimelineSample {
-  time: number;
-  emotion: EmotionKey;
-  confidence: number;
-}
+import { EMOTIONS, type EmotionKey, useFacialPresence } from '@/hooks/useFacialPresence';
 
 const PRESENCE_TIPS = [
   {
@@ -93,223 +74,21 @@ function fmtTime(sec: number): string {
 }
 
 export default function EmotionDetection() {
-  const [permissionState, setPermissionState] = useState<
-    'prompt' | 'granted' | 'denied' | 'unsupported'
-  >('prompt');
-  const [modelsState, setModelsState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  const [streaming, setStreaming] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [faceDetected, setFaceDetected] = useState(false);
-  const [bars, setBars] = useState<Partial<Record<EmotionKey, number>>>({});
-  const [dominant, setDominant] = useState<{ name: EmotionKey; conf: number }>({
-    name: 'neutral',
-    conf: 0,
-  });
-  const [timeline, setTimeline] = useState<TimelineSample[]>([]);
-
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const detectTimerRef = useRef<number | null>(null);
-  const clockTimerRef = useRef<number | null>(null);
-  const faceapiRef = useRef<typeof import('face-api.js') | null>(null);
-  const startTimeRef = useRef<number>(0);
-  const lastLogRef = useRef<number>(0);
-
-  useEffect(() => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setPermissionState('unsupported');
-      return;
-    }
-    if (navigator.permissions?.query) {
-      navigator.permissions
-        .query({ name: 'camera' as PermissionName })
-        .then((status) => {
-          if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
-            setPermissionState(status.state);
-          }
-          status.onchange = () => {
-            if (
-              status.state === 'granted' ||
-              status.state === 'denied' ||
-              status.state === 'prompt'
-            ) {
-              setPermissionState(status.state);
-            }
-          };
-        })
-        .catch(() => {
-          // Permissions API for camera unsupported in some browsers
-        });
-    }
-  }, []);
-
-  const stopCamera = useCallback(() => {
-    if (detectTimerRef.current !== null) {
-      window.clearInterval(detectTimerRef.current);
-      detectTimerRef.current = null;
-    }
-    if (clockTimerRef.current !== null) {
-      window.clearInterval(clockTimerRef.current);
-      clockTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    const ctx = canvasRef.current?.getContext('2d');
-    if (ctx && canvasRef.current) {
-      ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-    }
-    setStreaming(false);
-    setFaceDetected(false);
-  }, []);
-
-  useEffect(() => () => stopCamera(), [stopCamera]);
-
-  const ensureModelsLoaded = async () => {
-    if (faceapiRef.current && modelsState === 'ready') {
-      return faceapiRef.current;
-    }
-    setModelsState('loading');
-    setErrorMsg('');
-    try {
-      const fa = faceapiRef.current ?? (await import('face-api.js'));
-      faceapiRef.current = fa;
-      await Promise.all([
-        fa.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-        fa.nets.faceExpressionNet.loadFromUri(MODEL_URL),
-      ]);
-      setModelsState('ready');
-      return fa;
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Failed to load browser face detection models. Check network access.';
-      setModelsState('error');
-      setErrorMsg(msg);
-      return null;
-    }
-  };
-
-  const beginDetectionLoop = (fa: typeof import('face-api.js')) => {
-    const opts = new fa.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
-    detectTimerRef.current = window.setInterval(async () => {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      if (!video || !canvas || video.videoWidth === 0) return;
-
-      try {
-        const detections = await fa
-          .detectAllFaces(video, opts)
-          .withFaceExpressions();
-
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        if (!detections.length) {
-          setFaceDetected(false);
-          setBars({});
-          return;
-        }
-
-        setFaceDetected(true);
-        const first = detections[0];
-        const box = first.detection.box;
-        ctx.strokeStyle = '#5AA0E0';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 4]);
-        ctx.strokeRect(box.x, box.y, box.width, box.height);
-
-        const ex = first.expressions as unknown as Record<EmotionKey, number>;
-        let best: EmotionKey = 'neutral';
-        let bestConf = 0;
-        for (const k of EMOTIONS) {
-          const val = ex[k] ?? 0;
-          if (val > bestConf) {
-            bestConf = val;
-            best = k;
-          }
-        }
-        setDominant({ name: best, conf: bestConf });
-        setBars({ ...ex });
-
-        const elapsed = Math.round((Date.now() - startTimeRef.current) / 1000);
-        if (elapsed - lastLogRef.current >= 2) {
-          lastLogRef.current = elapsed;
-          setTimeline((prev) => [
-            ...prev.slice(-29),
-            { time: elapsed, emotion: best, confidence: bestConf },
-          ]);
-        }
-      } catch {
-        // Ignore single transient frame decode failures
-      }
-    }, 500);
-  };
-
-  const handleStartCamera = async () => {
-    setErrorMsg('');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setPermissionState('unsupported');
-      setErrorMsg('Camera access requires HTTPS or localhost in a modern browser.');
-      return;
-    }
-
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: 'user' },
-      });
-      setPermissionState('granted');
-    } catch (err) {
-      stopCamera();
-      const domErr = err as DOMException | undefined;
-      if (domErr?.name === 'NotAllowedError' || domErr?.name === 'PermissionDeniedError') {
-        setPermissionState('denied');
-        setErrorMsg(
-          'Camera permission was denied. Allow camera access in your browser address bar, then click Retry Camera.',
-        );
-      } else if (domErr?.name === 'NotFoundError' || domErr?.name === 'DevicesNotFoundError') {
-        setErrorMsg('No camera device was detected. Connect a webcam and try again.');
-      } else if (domErr?.name === 'NotReadableError') {
-        setErrorMsg('Camera is currently in use by another application. Close the other app and retry.');
-      } else {
-        setErrorMsg(domErr?.message || 'Unable to start camera stream.');
-      }
-      return;
-    }
-
-    const fa = await ensureModelsLoaded();
-    if (!fa) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-
-    streamRef.current = stream;
-    if (videoRef.current) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.onplaying = () => beginDetectionLoop(fa);
-    }
-    setStreaming(true);
-    startTimeRef.current = Date.now();
-    lastLogRef.current = 0;
-    setElapsedSec(0);
-    setTimeline([]);
-    setBars({});
-    clockTimerRef.current = window.setInterval(() => {
-      setElapsedSec((s) => s + 1);
-    }, 1000);
-  };
+  const {
+    videoRef,
+    canvasRef,
+    permissionState,
+    modelsState,
+    errorMsg,
+    streaming,
+    elapsedSec,
+    faceDetected,
+    bars,
+    dominant,
+    timeline,
+    startCamera: handleStartCamera,
+    stopCamera,
+  } = useFacialPresence();
 
   const summary = useMemo(() => {
     if (timeline.length === 0) return null;
