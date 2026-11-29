@@ -1,11 +1,10 @@
 import random
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from beanie import PydanticObjectId
 from beanie.operators import In
-from typing import List
 
 from backend.models import Question, InterviewSession, SessionAnswer, User
 from backend.auth.dependencies import get_current_user

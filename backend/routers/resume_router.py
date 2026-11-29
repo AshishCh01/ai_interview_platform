@@ -13,9 +13,7 @@ from beanie import PydanticObjectId
 from backend.models import User, Resume, ResumeAnalysis, ResumeInterviewQuestion, ResumeOptimization
 from backend.auth.dependencies import get_current_user
 from backend.core.config import PROJECT_ROOT
-from backend.models.schemas import (
-    ResumeOut, ResumeAnalysisOut, ResumeAnalysisRequest, ResumeInterviewQuestionOut,
-)
+from backend.models.schemas import ResumeAnalysisRequest
 from backend.services.resume_ai_engine import (
     extract_text_from_pdf,
     extract_resume_sections,

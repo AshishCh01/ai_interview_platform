@@ -1,6 +1,5 @@
 """Resume AI Engine — PDF parsing, AI analysis, feedback & question generation."""
 
-import os
 import re
 import json
 import random

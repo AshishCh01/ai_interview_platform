@@ -1,7 +1,6 @@
 """AI Roadmap Engine - generates personalized learning plans from user analytics."""
 
-from datetime import datetime, timedelta
-import math
+from datetime import datetime
 
 # ── CS Topic Database ────────────────────────────────────────────────────────
 

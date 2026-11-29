@@ -1,6 +1,6 @@
 from typing import Any, Optional, List
 from datetime import datetime, timezone
-from pydantic import Field, EmailStr
+from pydantic import Field
 from beanie import Document
 from pymongo import IndexModel, ASCENDING
 

@@ -1,9 +1,7 @@
 """Coding Prep Router - problems, bookmarks, roadmap, company paths, analytics."""
 
-import json
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Dict, Any
 
 from backend.models import User, CodingSubmission
 from backend.auth.dependencies import get_current_user
