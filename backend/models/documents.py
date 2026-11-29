@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Any, Optional, List
 from datetime import datetime
 from pydantic import Field, EmailStr
 from beanie import Document
@@ -84,6 +84,10 @@ class AIInterviewSession(Document):
     target_company: Optional[str] = None
     target_role: Optional[str] = None
     difficulty: Optional[str] = None
+    max_questions: int = 5
+    current_topic: Optional[str] = None
+    difficulty_history: List[str] = Field(default_factory=list)
+    agent_state: Optional[dict[str, Any]] = None
     total_questions: int = 0
     avg_score: Optional[float] = None
     duration_secs: Optional[int] = None
@@ -102,6 +106,9 @@ class AIInterviewMessage(Document):
     feedback: Optional[str] = None
     strengths: Optional[str] = None
     improvements: Optional[str] = None
+    topic: Optional[str] = None
+    difficulty: Optional[str] = None
+    action: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
     class Settings:

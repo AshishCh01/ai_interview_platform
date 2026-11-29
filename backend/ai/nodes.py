@@ -72,6 +72,9 @@ async def _generate_next_question(state: InterviewState) -> dict[str, Any]:
     diff_history = list(state.get("difficulty_history") or [])
     diff_history.append(difficulty)
 
+    action_history = list(state.get("action_history") or [])
+    action_history.append(action)
+
     metrics = dict(state.get("metrics") or {})
     metrics["gen_latency_ms"] = gen_latency_ms
 
@@ -79,6 +82,7 @@ async def _generate_next_question(state: InterviewState) -> dict[str, Any]:
         "question_num": next_q_num,
         "asked_per_topic": asked,
         "difficulty_history": diff_history,
+        "action_history": action_history,
         "current_question": question_text,
         "next_question": question_text,
         "question_source": source,
@@ -164,7 +168,13 @@ def decide(state: InterviewState) -> dict[str, Any]:
     topic_index = int(state.get("topic_index") or 0)
     asked_per_topic = dict(state.get("asked_per_topic") or {})
 
-    if question_num >= max_questions:
+    # 1. End interview when question budget reached or user requested end
+    if state.get("force_end") or question_num >= max_questions:
+        reason = (
+            "Interview ended by candidate"
+            if state.get("force_end")
+            else f"Completed all {max_questions} planned questions"
+        )
         return {
             "good_streak": good_streak,
             "weak_streak": weak_streak,
@@ -172,9 +182,28 @@ def decide(state: InterviewState) -> dict[str, Any]:
             "topic": topic,
             "topic_index": topic_index,
             "action": "finish",
-            "action_reason": f"Completed all {max_questions} planned questions",
+            "action_reason": reason,
             "should_end": True,
         }
+
+    # 2. Apply streak-based difficulty update before checking topic switches
+    new_diff = difficulty
+    did_raise = False
+    did_lower = False
+    did_master_hard = False
+
+    if good_streak >= 2:
+        if difficulty != "hard":
+            new_diff = step_difficulty(difficulty, +1)
+            did_raise = True
+        else:
+            did_master_hard = True
+        good_streak = 0
+    elif weak_streak >= 2:
+        if difficulty != "easy":
+            new_diff = step_difficulty(difficulty, -1)
+        did_lower = True
+        weak_streak = 0
 
     target_for_topic = (
         int(topics_plan[topic_index].get("target_questions", 2))
@@ -184,39 +213,35 @@ def decide(state: InterviewState) -> dict[str, Any]:
     asked_on_topic = asked_per_topic.get(topic, 1)
     has_next_topic = (topic_index + 1) < len(topics_plan)
 
-    if good_streak >= 2 and difficulty == "hard" and has_next_topic:
+    # 3. Switch topic on mastery at hard difficulty or when topic budget is reached
+    if has_next_topic and (did_master_hard or asked_on_topic >= target_for_topic):
         next_idx = topic_index + 1
         next_topic = topics_plan[next_idx]["topic"]
+        if did_master_hard:
+            reason = f"Mastery shown on {topic} at hard difficulty — switching to {next_topic}"
+        elif did_raise:
+            reason = f"Completed {topic} and raised difficulty to {new_diff} — switching to {next_topic}"
+        elif did_lower:
+            reason = f"Completed {topic} and lowered difficulty to {new_diff} — switching to {next_topic}"
+        else:
+            reason = f"Covered {asked_on_topic} question(s) on {topic} — switching to {next_topic}"
+
         return {
             "good_streak": 0,
             "weak_streak": 0,
-            "difficulty": difficulty,
+            "difficulty": new_diff,
             "topic": next_topic,
             "topic_index": next_idx,
             "action": "switch_topic",
-            "action_reason": f"Strong mastery on {topic} — switching to {next_topic}",
+            "action_reason": reason,
             "should_end": False,
         }
 
-    if asked_on_topic >= target_for_topic and has_next_topic:
-        next_idx = topic_index + 1
-        next_topic = topics_plan[next_idx]["topic"]
-        return {
-            "good_streak": good_streak,
-            "weak_streak": weak_streak,
-            "difficulty": difficulty,
-            "topic": next_topic,
-            "topic_index": next_idx,
-            "action": "switch_topic",
-            "action_reason": f"Covered {asked_on_topic} question(s) on {topic} — switching to {next_topic}",
-            "should_end": False,
-        }
-
-    if good_streak >= 2:
-        new_diff = step_difficulty(difficulty, +1)
+    # 4. Stay on current topic with adapted difficulty or hint
+    if did_raise or did_master_hard:
         reason = (
             f"2 strong answers in a row — raising difficulty to {new_diff}"
-            if new_diff != difficulty
+            if did_raise
             else "2 strong answers in a row at hard difficulty — probing deeper"
         )
         return {
@@ -230,8 +255,7 @@ def decide(state: InterviewState) -> dict[str, Any]:
             "should_end": False,
         }
 
-    if weak_streak >= 2:
-        new_diff = step_difficulty(difficulty, -1)
+    if did_lower:
         reason = (
             f"2 weak answers in a row — lowering difficulty to {new_diff} with a hint"
             if new_diff != difficulty
@@ -251,11 +275,11 @@ def decide(state: InterviewState) -> dict[str, Any]:
     return {
         "good_streak": good_streak,
         "weak_streak": weak_streak,
-        "difficulty": difficulty,
+        "difficulty": new_diff,
         "topic": topic,
         "topic_index": topic_index,
         "action": "ask_same",
-        "action_reason": f"Continuing {topic} at {difficulty} difficulty",
+        "action_reason": f"Continuing {topic} at {new_diff} difficulty",
         "should_end": False,
     }
 
@@ -277,8 +301,11 @@ async def switch_topic(state: InterviewState) -> dict[str, Any]:
 
 
 def finish(state: InterviewState) -> dict[str, Any]:
+    action_history = list(state.get("action_history") or [])
+    action_history.append("finish")
     return {
         "next_question": "",
         "should_end": True,
         "action": "finish",
+        "action_history": action_history,
     }

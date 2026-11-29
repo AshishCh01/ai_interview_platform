@@ -13,7 +13,12 @@ from backend.ai.prompts import (
     get_company_profile,
     get_topic_pool,
 )
-from backend.ai.state import InterviewState, create_initial_state
+from backend.ai.state import (
+    InterviewState,
+    create_initial_state,
+    deserialize_state,
+    serialize_state,
+)
 from backend.core import gemini_service
 
 logger = logging.getLogger(__name__)
@@ -107,21 +112,24 @@ async def start_interview(
         "action_reason": state["action_reason"],
         "streak": {"good": 0, "weak": 0},
         "source": source,
-        "state": dict(state),
+        "state": serialize_state(state),
     }
 
 
 async def next_turn(
-    state: InterviewState,
+    state: InterviewState | dict[str, Any],
     answer: str,
     transport: str = "rest",
+    force_end: bool = False,
     metrics_logger: Optional[MetricsLogger] = None,
 ) -> dict[str, Any]:
     """Run one LangGraph agent turn: evaluate answer -> decide -> generate next question or finish."""
     t0 = time.perf_counter()
+    restored = deserialize_state(dict(state))
     turn_input: InterviewState = {
-        **state,
+        **restored,
         "last_answer": answer,
+        "force_end": force_end,
         "transport": transport,
         "metrics": {},
     }
@@ -138,7 +146,7 @@ async def next_turn(
     active_logger.log(
         TurnMetric(
             session_id=str(updated.get("session_id", "")),
-            turn=int(state.get("question_num") or 1),
+            turn=int(restored.get("question_num") or 1),
             transport=transport,
             round_type=str(updated.get("round_type", "technical")),
             company=updated.get("target_company"),
@@ -174,20 +182,22 @@ async def next_turn(
         "source": updated.get("question_source", "fallback"),
         "should_end": bool(updated.get("should_end", False)),
         "metrics": metrics_dict,
-        "state": dict(updated),
+        "state": serialize_state(updated),
     }
 
 
-def end_interview(state: Optional[InterviewState]) -> dict[str, Any]:
+def end_interview(state: Optional[InterviewState | dict[str, Any]]) -> dict[str, Any]:
     """Summarize agent trajectory metadata at interview completion."""
     if not state:
         return {
             "difficulty_history": [],
+            "action_history": [],
             "topics_covered": {},
             "final_difficulty": None,
         }
     return {
         "difficulty_history": list(state.get("difficulty_history") or []),
+        "action_history": list(state.get("action_history") or []),
         "topics_covered": dict(state.get("asked_per_topic") or {}),
         "final_difficulty": state.get("difficulty"),
     }
