@@ -1,0 +1,391 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { History, FileText, ArrowRight, CheckCircle2, ArrowUpRight, Loader2 } from 'lucide-react';
+import { authFetch } from '@/services/api';
+import { AppShell } from '@/components/layout/AppShell';
+import {
+  PageHeader,
+  EmptyState,
+  ErrorState,
+  TableSkeleton,
+  StatusBadge,
+} from '@/components/shared';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+
+interface AIHistoryItem {
+  id: string;
+  round_type: string;
+  status: string;
+  target_company?: string | null;
+  target_role?: string | null;
+  difficulty?: string | null;
+  current_topic?: string | null;
+  total_questions: number;
+  avg_score?: number | null;
+  duration_secs?: number | null;
+  created_at?: string | null;
+}
+
+interface PracticeHistoryItem {
+  id: string;
+  category: string;
+  difficulty: string;
+  total_score?: number | null;
+  num_questions: number;
+  created_at?: string | null;
+}
+
+interface ReportDetail {
+  session_id: string;
+  avg_score: number;
+  duration_secs: number;
+  difficulty_history: string[];
+  final_difficulty?: string;
+  answers: Array<{
+    question: string;
+    answer: string;
+    score: number;
+    feedback: string;
+    strengths: string[];
+    improvements: string[];
+  }>;
+}
+
+function formatDate(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatDuration(secs?: number | null): string {
+  if (!secs && secs !== 0) return '—';
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+function scoreTone(score: number): 'success' | 'warning' | 'danger' {
+  if (score >= 70) return 'success';
+  if (score >= 45) return 'warning';
+  return 'danger';
+}
+
+export default function InterviewHistory() {
+  const [aiHistory, setAiHistory] = useState<AIHistoryItem[]>([]);
+  const [practiceHistory, setPracticeHistory] = useState<PracticeHistoryItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [selectedSession, setSelectedSession] = useState<AIHistoryItem | null>(null);
+  const [reportDetail, setReportDetail] = useState<ReportDetail | null>(null);
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [aiRes, prRes] = await Promise.all([
+        authFetch('/ai-interview/history'),
+        authFetch('/interview/sessions'),
+      ]);
+      if (!aiRes.ok && !prRes.ok) {
+        throw new Error('Failed to load interview history.');
+      }
+      const [aiData, prData] = await Promise.all([
+        aiRes.ok ? aiRes.json() : [],
+        prRes.ok ? prRes.json() : [],
+      ]);
+      setAiHistory(Array.isArray(aiData) ? aiData : []);
+      setPracticeHistory(Array.isArray(prData) ? prData : []);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load interview history.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  const openReport = async (item: AIHistoryItem) => {
+    setSelectedSession(item);
+    setReportDetail(null);
+    setReportOpen(true);
+    setReportLoading(true);
+    try {
+      const res = await authFetch('/ai-interview/end', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: item.id }),
+      });
+      if (res.ok) {
+        setReportDetail(await res.json());
+      }
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
+  return (
+    <AppShell pageTitle="Interview History">
+      <div className="space-y-6">
+        <PageHeader
+          breadcrumbs={[
+            { label: 'Workspace', to: '/dashboard' },
+            { label: 'AI Interview', to: '/ai-interview' },
+            { label: 'History' },
+          ]}
+          title="Interview History"
+          description="Review past adaptive AI interviews and completed question-bank sessions."
+          actions={
+            <Button asChild size="sm">
+              <Link to="/ai-interview">
+                New Interview
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </Button>
+          }
+        />
+
+        {error && <ErrorState message={error} onRetry={loadHistory} />}
+
+        {loading ? (
+          <TableSkeleton rows={5} />
+        ) : (
+          <Tabs defaultValue="ai">
+            <TabsList>
+              <TabsTrigger value="ai">Adaptive AI ({aiHistory.length})</TabsTrigger>
+              <TabsTrigger value="practice">Practice Bank ({practiceHistory.length})</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="ai" className="pt-4">
+              {aiHistory.length === 0 ? (
+                <EmptyState
+                  icon={History}
+                  title="No adaptive interviews yet"
+                  description="Start an HR, technical, or company-calibrated AI interview to record your transcript and score trajectory."
+                  action={
+                    <Button asChild size="sm">
+                      <Link to="/ai-interview">Start AI Interview</Link>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Round</TableHead>
+                        <TableHead>Company / Role</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Difficulty</TableHead>
+                        <TableHead>Duration</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Score</TableHead>
+                        <TableHead className="text-right">Report</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {aiHistory.map((item) => (
+                        <TableRow key={item.id}>
+                          <TableCell className="font-medium capitalize">
+                            {item.round_type === 'hr' ? 'HR' : item.round_type}
+                            <div className="text-[11px] text-muted-foreground">
+                              {item.total_questions} questions
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {item.target_company || 'General'}
+                            {item.target_role ? ` · ${item.target_role}` : ''}
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge tone={item.status === 'completed' ? 'success' : 'warning'}>
+                              {item.status}
+                            </StatusBadge>
+                          </TableCell>
+                          <TableCell className="text-xs capitalize text-muted-foreground">
+                            {item.difficulty || '—'}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono tabular-nums text-muted-foreground">
+                            {formatDuration(item.duration_secs)}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {formatDate(item.created_at)}
+                          </TableCell>
+                          <TableCell>
+                            {typeof item.avg_score === 'number' ? (
+                              <StatusBadge tone={scoreTone(item.avg_score)} className="font-mono tabular-nums">
+                                {item.avg_score}%
+                              </StatusBadge>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {item.status === 'completed' ? (
+                              <Button variant="ghost" size="xs" onClick={() => openReport(item)}>
+                                <FileText className="size-3.5" />
+                                View
+                              </Button>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">In progress</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+
+            <TabsContent value="practice" className="pt-4">
+              {practiceHistory.length === 0 ? (
+                <EmptyState
+                  icon={History}
+                  title="No practice sessions yet"
+                  description="Complete a timed question-bank set to see your category scores here."
+                  action={
+                    <Button asChild size="sm">
+                      <Link to="/practice-interview">Open Practice Bank</Link>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Category</TableHead>
+                        <TableHead>Difficulty</TableHead>
+                        <TableHead>Questions</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Score</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {practiceHistory.map((item) => (
+                        <TableRow key={item.id}>
+                          <TableCell className="font-medium capitalize">
+                            {item.category.replace('_', ' ')}
+                          </TableCell>
+                          <TableCell className="text-xs capitalize text-muted-foreground">
+                            {item.difficulty}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono tabular-nums text-muted-foreground">
+                            {item.num_questions}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {formatDate(item.created_at)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {typeof item.total_score === 'number' ? (
+                              <StatusBadge tone={scoreTone(item.total_score)} className="font-mono tabular-nums">
+                                {item.total_score}%
+                              </StatusBadge>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+        )}
+
+        {/* Session Report Dialog */}
+        <Dialog open={reportOpen} onOpenChange={setReportOpen}>
+          <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="capitalize">
+                {selectedSession?.target_company ? `${selectedSession.target_company} · ` : ''}
+                {selectedSession?.round_type} Interview Report
+              </DialogTitle>
+              <DialogDescription>
+                {selectedSession?.created_at ? formatDate(selectedSession.created_at) : ''} · Score{' '}
+                {reportDetail?.avg_score ?? selectedSession?.avg_score ?? '—'}/100
+              </DialogDescription>
+            </DialogHeader>
+
+            {reportLoading ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                Loading detailed report…
+              </div>
+            ) : !reportDetail ? (
+              <p className="text-sm text-muted-foreground py-4">
+                Detailed answer breakdown could not be loaded.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {reportDetail.difficulty_history?.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground mr-1">Difficulty path:</span>
+                    {reportDetail.difficulty_history.map((d, i) => (
+                      <StatusBadge key={i} tone="neutral">
+                        Q{i + 1}: {d}
+                      </StatusBadge>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-3">
+                  {reportDetail.answers.map((ans, idx) => (
+                    <div key={idx} className="rounded-lg border border-border p-3.5 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="font-medium text-foreground text-sm">
+                          Q{idx + 1}: {ans.question}
+                        </p>
+                        <StatusBadge tone={scoreTone(ans.score)} className="font-mono tabular-nums shrink-0">
+                          {ans.score}/100
+                        </StatusBadge>
+                      </div>
+                      <p className="text-muted-foreground leading-relaxed">{ans.feedback}</p>
+                      {(ans.strengths?.length > 0 || ans.improvements?.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {ans.strengths?.map((s, j) => (
+                            <StatusBadge key={`s-${j}`} tone="success">
+                              <CheckCircle2 className="size-3" />
+                              {s}
+                            </StatusBadge>
+                          ))}
+                          {ans.improvements?.map((s, j) => (
+                            <StatusBadge key={`i-${j}`} tone="warning">
+                              <ArrowUpRight className="size-3" />
+                              {s}
+                            </StatusBadge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </AppShell>
+  );
+}

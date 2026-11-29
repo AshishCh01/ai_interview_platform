@@ -8,6 +8,8 @@ import {
   Activity,
   Map,
   Target,
+  BookOpen,
+  History,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -35,6 +37,8 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/ai-interview', label: 'AI Interview', icon: Mic, keywords: ['mock', 'voice', 'hr', 'technical'] },
       { to: '/company-prep', label: 'Company Prep', icon: Building2, keywords: ['google', 'amazon', 'faang'] },
+      { to: '/practice-interview', label: 'Practice Bank', icon: BookOpen, keywords: ['questions', 'timed', 'dsa'] },
+      { to: '/interview-history', label: 'History', icon: History, keywords: ['past', 'sessions', 'reports'] },
     ],
   },
   {
@@ -59,6 +63,8 @@ export const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 export function getRouteLabel(pathname: string): string {
   if (pathname === '/style-guide') return 'Style Guide';
+  if (pathname === '/practice-interview') return 'Practice Bank';
+  if (pathname === '/interview-history') return 'Interview History';
   if (pathname.startsWith('/ai-interview/')) return 'AI Interview Room';
   if (pathname.startsWith('/resume/') && pathname.endsWith('/analysis')) return 'Resume Analysis';
   const match = ALL_NAV_ITEMS.find((item) => pathname === item.to || pathname.startsWith(`${item.to}/`));
