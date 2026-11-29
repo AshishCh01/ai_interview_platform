@@ -1,0 +1,193 @@
+"""Public service entry points for routers (REST and WebSocket) to call."""
+
+import logging
+import time
+from typing import Any, Optional
+
+from backend.ai.graph import interview_graph
+from backend.ai.metrics import MetricsLogger, TurnMetric
+from backend.ai.prompts import (
+    build_question_prompt,
+    build_system_prompt,
+    fallback_question,
+    get_company_profile,
+    get_topic_pool,
+)
+from backend.ai.state import InterviewState, create_initial_state
+from backend.core import gemini_service
+
+logger = logging.getLogger(__name__)
+default_metrics_logger = MetricsLogger()
+
+
+async def start_interview(
+    session_id: str,
+    round_type: str,
+    target_company: Optional[str] = None,
+    target_role: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    max_questions: int = 5,
+    resume_context: Optional[dict[str, Any]] = None,
+    topics_plan: Optional[list[dict[str, Any]]] = None,
+    transport: str = "rest",
+) -> dict[str, Any]:
+    """Initialize InterviewState and generate the opening question."""
+    t0 = time.perf_counter()
+    profile = get_company_profile(target_company)
+    company_diff = profile.get("difficulty") if profile else None
+    pool = get_topic_pool(target_company, round_type)
+
+    state = create_initial_state(
+        session_id=session_id,
+        round_type=round_type,
+        topic_pool=pool,
+        target_company=target_company,
+        target_role=target_role,
+        difficulty=difficulty,
+        company_difficulty=company_diff,
+        max_questions=max_questions,
+        resume_context=resume_context,
+        topics_plan=topics_plan,
+        transport=transport,
+    )
+
+    question_text = ""
+    source = "fallback"
+    if gemini_service.HAS_GEMINI:
+        try:
+            system = build_system_prompt(
+                company=target_company,
+                role=target_role,
+                round_type=round_type,
+                difficulty=state["difficulty"],
+                resume_context=resume_context,
+            )
+            prompt = build_question_prompt(
+                round_type=round_type,
+                conversation_history=[],
+                question_num=1,
+                company=target_company,
+                role=target_role,
+                topic=state["topic"],
+                difficulty=state["difficulty"],
+                action="start",
+            )
+            question_text = await gemini_service.generate_text_response(prompt, system_instruction=system)
+            source = "gemini"
+        except Exception as exc:
+            logger.warning("Gemini start_interview failed, using fallback: %s", exc)
+
+    if not question_text:
+        fb = fallback_question(
+            round_type=round_type,
+            question_num=1,
+            target_company=target_company,
+            topic=state["topic"],
+            action="start",
+            difficulty=state["difficulty"],
+        )
+        question_text = fb["question"]
+        source = "fallback"
+
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    state["current_question"] = question_text
+    state["next_question"] = question_text
+    state["question_source"] = source
+    state["asked_per_topic"] = {state["topic"]: 1}
+    state["metrics"] = {"gen_latency_ms": latency_ms}
+
+    return {
+        "session_id": session_id,
+        "round_type": round_type,
+        "question": question_text,
+        "question_number": 1,
+        "topic": state["topic"],
+        "difficulty": state["difficulty"],
+        "action": "start",
+        "action_reason": state["action_reason"],
+        "streak": {"good": 0, "weak": 0},
+        "source": source,
+        "state": dict(state),
+    }
+
+
+async def next_turn(
+    state: InterviewState,
+    answer: str,
+    transport: str = "rest",
+    metrics_logger: Optional[MetricsLogger] = None,
+) -> dict[str, Any]:
+    """Run one LangGraph agent turn: evaluate answer -> decide -> generate next question or finish."""
+    t0 = time.perf_counter()
+    turn_input: InterviewState = {
+        **state,
+        "last_answer": answer,
+        "transport": transport,
+        "metrics": {},
+    }
+
+    updated: InterviewState = await interview_graph.ainvoke(turn_input)
+    total_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    evaluation = updated.get("last_evaluation") or {}
+    metrics_dict = dict(updated.get("metrics") or {})
+    metrics_dict["total_latency_ms"] = total_latency_ms
+    updated["metrics"] = metrics_dict
+
+    active_logger = metrics_logger if metrics_logger is not None else default_metrics_logger
+    active_logger.log(
+        TurnMetric(
+            session_id=str(updated.get("session_id", "")),
+            turn=int(state.get("question_num") or 1),
+            transport=transport,
+            round_type=str(updated.get("round_type", "technical")),
+            company=updated.get("target_company"),
+            role=updated.get("target_role"),
+            topic=str(updated.get("topic", "")),
+            difficulty=str(updated.get("difficulty", "medium")),
+            score=updated.get("last_score"),
+            action=str(updated.get("action", "ask_same")),
+            source=str(updated.get("question_source") or evaluation.get("source", "fallback")),
+            eval_latency_ms=float(metrics_dict.get("eval_latency_ms", 0.0)),
+            gen_latency_ms=float(metrics_dict.get("gen_latency_ms", 0.0)),
+            total_latency_ms=total_latency_ms,
+        )
+    )
+
+    return {
+        "score": evaluation.get("score", 0),
+        "feedback": evaluation.get("feedback", ""),
+        "strengths": evaluation.get("strengths", []),
+        "improvements": evaluation.get("improvements", []),
+        "company_fit": evaluation.get("company_fit", ""),
+        "eval_source": evaluation.get("source", "fallback"),
+        "next_question": updated.get("next_question", ""),
+        "question_number": updated.get("question_num", 1),
+        "topic": updated.get("topic", ""),
+        "difficulty": updated.get("difficulty", "medium"),
+        "action": updated.get("action", "ask_same"),
+        "action_reason": updated.get("action_reason", ""),
+        "streak": {
+            "good": updated.get("good_streak", 0),
+            "weak": updated.get("weak_streak", 0),
+        },
+        "source": updated.get("question_source", "fallback"),
+        "should_end": bool(updated.get("should_end", False)),
+        "metrics": metrics_dict,
+        "state": dict(updated),
+    }
+
+
+def end_interview(state: Optional[InterviewState]) -> dict[str, Any]:
+    """Summarize agent trajectory metadata at interview completion."""
+    if not state:
+        return {
+            "difficulty_history": [],
+            "topics_covered": {},
+            "final_difficulty": None,
+        }
+    return {
+        "difficulty_history": list(state.get("difficulty_history") or []),
+        "topics_covered": dict(state.get("asked_per_topic") or {}),
+        "final_difficulty": state.get("difficulty"),
+    }

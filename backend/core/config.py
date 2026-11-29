@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "https://ai-code-interview-frontend.onrender.com"
 
     gemini_api_key: str | None = None
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),
