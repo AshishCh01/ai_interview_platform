@@ -21,7 +21,9 @@ import {
   ArrowRight,
   Loader2,
   Briefcase,
+  Download,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   authFetch,
   ensureFreshAccessToken,
@@ -30,6 +32,8 @@ import {
 } from '@/services/api';
 import { AppShell } from '@/components/layout/AppShell';
 import { PageHeader, MetricCard, StatusBadge, ErrorState } from '@/components/shared';
+import { AnswerCoachingActions } from '@/components/shared/AnswerCoachingActions';
+import { downloadSessionExport } from '@/lib/interviewCoaching';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
@@ -154,6 +158,7 @@ export default function AIInterviewRoom() {
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [finished, setFinished] = useState(false);
   const [results, setResults] = useState<InterviewSummary | null>(null);
+  const [exportingFmt, setExportingFmt] = useState<'pdf' | 'md' | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
 
   // Agent state displayed in panel
@@ -735,6 +740,19 @@ export default function AIInterviewRoom() {
     const diffPath = results.difficulty_history || [];
     const topicsCovered = results.topics_covered || {};
 
+    const handleExport = async (fmt: 'pdf' | 'md') => {
+      if (exportingFmt) return;
+      setExportingFmt(fmt);
+      try {
+        await downloadSessionExport(results.session_id, fmt);
+        toast.success(`Exported interview packet (${fmt.toUpperCase()})`);
+      } catch (err: any) {
+        toast.error(err?.message || `Could not export ${fmt.toUpperCase()}.`);
+      } finally {
+        setExportingFmt(null);
+      }
+    };
+
     return (
       <AppShell pageTitle="Interview Summary">
         <div className="space-y-6">
@@ -747,7 +765,33 @@ export default function AIInterviewRoom() {
             title="Interview Complete"
             description={`${sessionHeading}${role ? ` · ${role}` : ''} · ${results.total_questions} evaluated ${results.total_questions === 1 ? 'answer' : 'answers'} · ${formatDuration(results.duration_secs || timer)}`}
             actions={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={exportingFmt !== null}
+                  onClick={() => handleExport('md')}
+                >
+                  {exportingFmt === 'md' ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Download className="size-3.5" />
+                  )}
+                  Download Markdown
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={exportingFmt !== null}
+                  onClick={() => handleExport('pdf')}
+                >
+                  {exportingFmt === 'pdf' ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="size-3.5" />
+                  )}
+                  Export PDF
+                </Button>
                 <Button asChild variant="outline" size="sm">
                   <Link to="/interview-history">
                     <History className="size-3.5" />
@@ -835,7 +879,13 @@ export default function AIInterviewRoom() {
             ) : (
               <div className="space-y-3">
                 {results.answers.map((a, idx) => (
-                  <Card key={idx} className="shadow-none">
+                  <Card
+                    key={idx}
+                    className={cn(
+                      'shadow-none',
+                      a.score < 75 && 'border-warning/40',
+                    )}
+                  >
                     <CardHeader className="pb-3">
                       <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1">
@@ -891,6 +941,16 @@ export default function AIInterviewRoom() {
                           )}
                         </div>
                       )}
+                      <AnswerCoachingActions
+                        sessionId={results.session_id}
+                        roundType={roundType}
+                        question={a.question}
+                        userAnswer={a.answer}
+                        score={a.score}
+                        feedback={a.feedback}
+                        topic={a.topic}
+                        difficulty={a.difficulty}
+                      />
                     </CardContent>
                   </Card>
                 ))}

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -211,6 +212,26 @@ function getStarterTemplate(title: string, lang: EditorLanguage): string {
 
 export default function CodingProblems() {
   const { theme } = useTheme();
+  const [searchParams] = useSearchParams();
+
+  const resolveCategoryParam = (raw: string | null): string => {
+    if (!raw) return 'all';
+    const norm = raw.trim().toLowerCase();
+    if (CATEGORIES.some((c) => c.key === norm)) return norm;
+    const aliases: Record<string, string> = {
+      array: 'arrays',
+      graph: 'graphs',
+      tree: 'trees',
+      string: 'strings',
+      dp: 'dynamic_programming',
+      heap: 'heaps',
+      trie: 'tries',
+    };
+    return aliases[norm] || 'all';
+  };
+
+  const initialCat = resolveCategoryParam(searchParams.get('category'));
+  const initialSearch = searchParams.get('search') || '';
 
   const [problems, setProblems] = useState<ProblemSummary[]>([]);
   const [analytics, setAnalytics] = useState<CodingAnalytics | null>(null);
@@ -222,9 +243,19 @@ export default function CodingProblems() {
 
   const [tab, setTab] = useState('problems');
   const [diff, setDiff] = useState('all');
-  const [cat, setCat] = useState('all');
+  const [cat, setCat] = useState(initialCat);
   const [company, setCompany] = useState('all');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
+
+  useEffect(() => {
+    const qCat = searchParams.get('category');
+    const qSearch = searchParams.get('search');
+    if (qCat !== null || qSearch !== null) {
+      setTab('problems');
+      if (qCat !== null) setCat(resolveCategoryParam(qCat));
+      if (qSearch !== null) setSearch(qSearch);
+    }
+  }, [searchParams]);
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<ProblemDetail | null>(null);
