@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 DEFAULT_MODEL = settings.GEMINI_MODEL or "gemini-3.5-flash-lite"
+DEFAULT_LIVE_MODEL = settings.GEMINI_LIVE_MODEL or "gemini-3.8-live"
 
 HAS_GEMINI = False
 client = None

@@ -47,6 +47,7 @@ import {
 } from '@/components/interview/SystemDesignWhiteboard';
 import { useSpeechDelivery } from '@/hooks/useSpeechDelivery';
 import { useFacialPresence } from '@/hooks/useFacialPresence';
+import { useGeminiLiveVoice, type LiveVoiceStatus } from '@/hooks/useGeminiLiveVoice';
 import { downloadSessionExport } from '@/lib/interviewCoaching';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -244,6 +245,11 @@ export default function AIInterviewRoom() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [loopState, setLoopState] = useState<LoopState | null>(null);
   const [advancingLoop, setAdvancingLoop] = useState(false);
+  const [liveMode, setLiveMode] = useState<'standard' | 'live'>('standard');
+  const [liveAvailable, setLiveAvailable] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<LiveVoiceStatus>('idle');
+  const [liveCandidateText, setLiveCandidateText] = useState('');
+  const [liveInterviewerText, setLiveInterviewerText] = useState('');
 
   // Unified technical & delivery workspace state
   const [codeLang, setCodeLang] = useState<'python' | 'javascript' | 'typescript'>('python');
@@ -287,6 +293,7 @@ export default function AIInterviewRoom() {
   const streamingRef = useRef(false);
   const pendingCommandRef = useRef<'hint' | 'skip_topic' | null>(null);
   const qNumRef = useRef(0);
+  const liveStartedRef = useRef(false);
 
   useEffect(() => {
     finishedRef.current = finished;
@@ -327,6 +334,13 @@ export default function AIInterviewRoom() {
   }, [roundType]);
 
   useEffect(() => {
+    authFetch('/ai-interview/capabilities')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setLiveAvailable(Boolean(data?.live_voice_available)))
+      .catch(() => setLiveAvailable(false));
+  }, []);
+
+  useEffect(() => {
     chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, statusText, loading]);
 
@@ -346,6 +360,9 @@ export default function AIInterviewRoom() {
   );
 
   const toggleMic = () => {
+    if (liveMode === 'live') {
+      return;
+    }
     if (speech.listening) {
       speech.stopListening();
     } else {
@@ -627,6 +644,92 @@ export default function AIInterviewRoom() {
     },
     [applySummary, forceRest, speak],
   );
+
+  const liveVoice = useGeminiLiveVoice({
+    onCandidateTranscript: (text, final) => {
+      setLiveCandidateText(final ? '' : text);
+      if (final) {
+        setMessages((prev) => [
+          ...prev,
+          { role: 'user', content: text, qNum: qNumRef.current },
+        ]);
+      }
+    },
+    onInterviewerTranscript: (text, final) => {
+      setLiveInterviewerText(final ? text : text);
+    },
+    onInterruption: () => {
+      setLiveStatus('interrupted');
+      setStatusText('Candidate interrupted interviewer');
+    },
+    onFallback: (message) => {
+      setLiveMode('standard');
+      setErrorMsg(message);
+      setWsStatus('connecting');
+    },
+    onStatus: (status) => setLiveStatus(status),
+    onServerEvent: (event) => {
+      if (event.type === 'feedback') {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'feedback',
+            score: event.score,
+            feedback: event.feedback,
+            strengths: event.strengths || [],
+            improvements: event.improvements || [],
+          },
+        ]);
+        return;
+      }
+      if (event.type === 'question_done') {
+        setLoading(false);
+        setStatusText('');
+        if (event.should_end) {
+          if (event.summary) applySummary(event.summary);
+          return;
+        }
+        if (event.question) {
+          const nextNum = event.question_number || qNumRef.current + 1;
+          setQNum(nextNum);
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: 'ai',
+              content: event.question,
+              qNum: nextNum,
+              topic: event.topic,
+              difficulty: event.difficulty,
+            },
+          ]);
+        }
+        return;
+      }
+      if (event.type === 'interrupted') {
+        setLiveStatus('interrupted');
+        setStatusText('Interruption / barge-in detected');
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (liveMode === 'live') {
+      if (!sessionId || !liveAvailable || liveStartedRef.current) return;
+      liveStartedRef.current = true;
+      speech.stopListening();
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      void liveVoice.start(sessionId);
+    } else {
+      const wasLive = liveStartedRef.current;
+      liveStartedRef.current = false;
+      liveVoice.stop();
+      if (wasLive && sessionId) connectWebSocket(sessionId);
+    }
+  }, [liveMode, liveAvailable, sessionId, liveVoice.start, liveVoice.stop, connectWebSocket, speech.stopListening]);
 
   const startSession = useCallback(async () => {
     setLoading(true);
@@ -1542,6 +1645,73 @@ export default function AIInterviewRoom() {
                     : 'Connecting…'}
             </StatusBadge>
 
+            {liveAvailable && (
+              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setLiveMode('standard')}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                    liveMode === 'standard'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Standard Voice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveMode('live')}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                    liveMode === 'live'
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Live Audio
+                </button>
+              </div>
+            )}
+
+            {liveMode === 'live' && (
+              <>
+                <StatusBadge
+                  tone={
+                    liveStatus === 'listening'
+                      ? 'success'
+                      : liveStatus === 'fallback'
+                        ? 'warning'
+                        : liveStatus === 'interrupted'
+                          ? 'danger'
+                          : 'accent'
+                  }
+                >
+                  {liveStatus === 'speaking'
+                    ? 'Interviewer Speaking'
+                    : liveStatus === 'interrupted'
+                      ? 'Interrupted / Barge-in'
+                      : liveStatus === 'muted'
+                        ? 'Muted'
+                        : liveStatus === 'fallback'
+                          ? 'Fallback to Standard'
+                          : liveStatus.charAt(0).toUpperCase() + liveStatus.slice(1)}
+                </StatusBadge>
+                <Button
+                  variant={liveVoice.muted ? 'secondary' : 'outline'}
+                  size="xs"
+                  onClick={liveVoice.toggleMute}
+                >
+                  {liveVoice.muted ? <Mic className="size-3" /> : <MicOff className="size-3" />}
+                  {liveVoice.muted ? 'Unmute' : 'Mute'}
+                </Button>
+                <Button variant="outline" size="xs" onClick={liveVoice.interrupt}>
+                  <Square className="size-3" />
+                  Interrupt
+                </Button>
+              </>
+            )}
+
             <Button
               variant={ttsEnabled ? 'secondary' : 'outline'}
               size="xs"
@@ -1598,6 +1768,27 @@ export default function AIInterviewRoom() {
           videoRef={facial.videoRef}
           onToggleCam={() => (facial.streaming ? facial.stopCamera() : facial.startCamera())}
         />
+
+        {liveMode === 'live' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                Candidate Live Transcript
+              </p>
+              <p className="text-xs text-foreground mt-1 min-h-4">
+                {liveCandidateText || 'Listening…'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                Interviewer Live Transcript
+              </p>
+              <p className="text-xs text-foreground mt-1 min-h-4">
+                {liveInterviewerText || 'Waiting for interviewer…'}
+              </p>
+            </div>
+          </div>
+        )}
 
         {errorMsg && (
           <ErrorState

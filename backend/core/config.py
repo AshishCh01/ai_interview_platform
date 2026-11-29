@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str | None = None
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_LIVE_MODEL: str = "gemini-3.8-live"
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),

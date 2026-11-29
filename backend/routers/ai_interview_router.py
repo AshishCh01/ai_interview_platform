@@ -1,6 +1,7 @@
 """AI Interview Router — REST and WebSocket endpoints backed by the LangGraph agent."""
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -13,7 +14,18 @@ from pydantic import BaseModel, Field
 
 from backend.ai import service as ai_service
 from backend.ai.locks import SessionLockTimeoutError, get_session_lock as _get_session_lock
-from backend.ai.prompts import build_scoring_prompt, fallback_score, get_company_profile, get_topic_pool
+from backend.ai.live_voice import (
+    LiveQuotaError,
+    LiveUnavailableError,
+    connect_live_session,
+    live_is_available,
+    encode_live_audio_chunk,
+    send_live_activity_start,
+    send_live_audio,
+    send_live_audio_stream_end,
+    send_live_text,
+)
+from backend.ai.prompts import build_scoring_prompt, build_system_prompt, fallback_score, get_company_profile, get_topic_pool
 from backend.ai.resume_context import build_custom_skills_context
 from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
@@ -151,6 +163,14 @@ def _sanitize_delivery_metrics(raw: Optional[dict[str, Any]]) -> Optional[dict[s
         val = raw.get(key)
         if isinstance(val, (int, float)) and val >= 0:
             cleaned[key] = round(float(val), 1)
+    for key in ("transport", "live_latency_ms", "barge_in_count", "pause_timestamps", "turn_started_ts"):
+        val = raw.get(key)
+        if key == "transport" and isinstance(val, str):
+            cleaned[key] = val[:30]
+        elif key in ("live_latency_ms", "barge_in_count", "turn_started_ts") and isinstance(val, (int, float)):
+            cleaned[key] = val
+        elif key == "pause_timestamps" and isinstance(val, list):
+            cleaned[key] = [float(item) for item in val if isinstance(item, (int, float))][:50]
     if not cleaned:
         return None
     if "composure_score" in cleaned:
@@ -1695,6 +1715,348 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
         logger.info("WebSocket disconnected for session %s", session_id)
     except Exception as exc:
         logger.warning("WebSocket loop closed for session %s: %s", session_id, exc)
+
+
+@router.get("/capabilities")
+async def ai_interview_capabilities(current_user: User = Depends(get_current_user)):
+    """Report optional voice capability without exposing credentials."""
+    return {
+        "live_voice_available": live_is_available(),
+        "live_voice_model": (
+            gemini_service.DEFAULT_LIVE_MODEL
+            if live_is_available()
+            else None
+        ),
+    }
+
+
+@ws_router.websocket("/ws/ai-interview/{session_id}/live")
+async def live_interview_websocket(websocket: WebSocket, session_id: str):
+    """Authenticated Gemini Live audio relay backed by the existing LangGraph interview state."""
+    await websocket.accept()
+
+    user = await _authenticate_ws(websocket)
+    if not user:
+        return
+
+    try:
+        session_obj_id = PydanticObjectId(session_id)
+    except Exception:
+        await websocket.send_json({
+            "type": "error",
+            "code": "invalid_session",
+            "message": "Invalid session_id format",
+        })
+        await websocket.close(code=4004)
+        return
+
+    session = await AIInterviewSession.find_one(
+        AIInterviewSession.id == session_obj_id,
+        AIInterviewSession.user_id == str(user.id),
+    )
+    if not session:
+        await websocket.send_json({
+            "type": "error",
+            "code": "not_found",
+            "message": "Session not found",
+        })
+        await websocket.close(code=4004)
+        return
+
+    if session.status != "active":
+        await websocket.send_json({
+            "type": "error",
+            "code": "session_completed",
+            "message": "Session already completed",
+        })
+        await websocket.close(code=4000)
+        return
+
+    if not live_is_available():
+        await websocket.send_json({
+            "type": "error",
+            "code": "live_unavailable",
+            "message": "Gemini Live is not configured",
+        })
+        await websocket.close(code=4003)
+        return
+
+    last_question = await AIInterviewMessage.find(
+        AIInterviewMessage.session_id == str(session.id),
+        AIInterviewMessage.role == "interviewer",
+    ).sort(-AIInterviewMessage.created_at).first_or_none()
+    opening_question = last_question.content if last_question else "Please introduce the interview and ask the opening question."
+
+    agent_state = (
+        session.agent_state
+        or await ai_service.get_checkpoint_state(str(session.id))
+        or _reconstruct_state_from_session(session, opening_question)
+    )
+    resume_context = agent_state.get("resume_context")
+    job_description = agent_state.get("job_description") or session.job_description
+    system_instruction = build_system_prompt(
+        company=session.target_company,
+        role=session.target_role,
+        round_type=session.round_type,
+        difficulty=agent_state.get("difficulty") or session.difficulty,
+        resume_context=resume_context if isinstance(resume_context, dict) else None,
+        experience_level=agent_state.get("experience_level") or session.experience_level,
+        job_description=job_description,
+        story_context=agent_state.get("story_context"),
+    )
+
+    candidate_turn_parts: list[str] = []
+    live_started_ts = time.time()
+    barge_in_count = 0
+    pause_timestamps: list[float] = []
+
+    try:
+        async with connect_live_session(system_instruction=system_instruction) as live_session:
+            await websocket.send_json({"type": "status", "status": "connecting"})
+            await send_live_text(
+                live_session,
+                f"Begin the interview now. Ask the candidate this exact opening question: {opening_question}",
+            )
+            await websocket.send_json({
+                "type": "interviewer_transcript",
+                "text": opening_question,
+                "final": True,
+            })
+            await websocket.send_json({"type": "status", "status": "listening"})
+
+            async def receive_client() -> None:
+                nonlocal barge_in_count
+                while True:
+                    raw = await websocket.receive()
+                    if raw.get("type") == "websocket.disconnect":
+                        return
+
+                    if "text" in raw:
+                        try:
+                            msg = json.loads(raw["text"])
+                        except Exception:
+                            await websocket.send_json({
+                                "type": "error",
+                                "code": "live_unavailable",
+                                "message": "Invalid Live voice message",
+                            })
+                            continue
+                        if not isinstance(msg, dict):
+                            continue
+
+                        msg_type = msg.get("type")
+                        if msg_type == "ping":
+                            await websocket.send_json({"type": "pong"})
+                        elif msg_type == "audio" and isinstance(msg.get("data"), str):
+                            await send_live_audio(live_session, msg["data"])
+                        elif msg_type == "audio_stream_end":
+                            await send_live_audio_stream_end(live_session)
+                        elif msg_type == "barge_in":
+                            barge_in_count += 1
+                            pause_timestamps.append(time.time())
+                            await send_live_activity_start(live_session)
+                            await websocket.send_json({
+                                "type": "interrupted",
+                                "interrupted": True,
+                                "reason": "candidate_barge_in",
+                            })
+                        elif msg_type == "mute":
+                            await send_live_audio_stream_end(live_session)
+                            await websocket.send_json({"type": "status", "status": "muted"})
+                        elif msg_type == "end":
+                            summary = await _finalize_session(session)
+                            await websocket.send_json({
+                                "type": "question_done",
+                                "question": "",
+                                "action": "finish",
+                                "should_end": True,
+                                "summary": summary,
+                            })
+
+                    if "bytes" in raw:
+                        chunk = raw["bytes"]
+                        await send_live_audio(
+                            live_session,
+                            base64.b64encode(chunk).decode("ascii"),
+                        )
+
+            async def receive_gemini() -> None:
+                nonlocal candidate_turn_parts
+                async for response in live_session.receive():
+                    server_content = getattr(response, "server_content", None)
+                    if server_content is None:
+                        continue
+
+                    interrupted = bool(getattr(server_content, "interrupted", False))
+                    if interrupted:
+                        barge_in_count += 1
+                        pause_timestamps.append(time.time())
+                        await websocket.send_json({
+                            "type": "interrupted",
+                            "interrupted": True,
+                            "reason": "model_interruption",
+                        })
+
+                    interim = getattr(server_content, "interim_input_transcription", None)
+                    if interim is not None:
+                        interim_text = getattr(interim, "text", None)
+                        if isinstance(interim_text, str) and interim_text.strip():
+                            await websocket.send_json({
+                                "type": "candidate_transcript",
+                                "text": interim_text.strip(),
+                                "final": False,
+                            })
+
+                    input_transcription = getattr(server_content, "input_transcription", None)
+                    if input_transcription is not None:
+                        transcript_text = getattr(input_transcription, "text", None)
+                        if isinstance(transcript_text, str) and transcript_text.strip():
+                            cleaned = transcript_text.strip()
+                            candidate_turn_parts.append(cleaned)
+                            await websocket.send_json({
+                                "type": "candidate_transcript",
+                                "text": cleaned,
+                                "final": True,
+                            })
+
+                    output_transcription = getattr(server_content, "output_transcription", None)
+                    if output_transcription is not None:
+                        transcript_text = getattr(output_transcription, "text", None)
+                        if isinstance(transcript_text, str) and transcript_text.strip():
+                            await websocket.send_json({
+                                "type": "interviewer_transcript",
+                                "text": transcript_text.strip(),
+                                "final": bool(getattr(server_content, "turn_complete", False)),
+                            })
+
+                    model_turn = getattr(server_content, "model_turn", None)
+                    if model_turn is not None:
+                        for part in getattr(model_turn, "parts", []) or []:
+                            inline = getattr(part, "inline_data", None)
+                            if inline is None:
+                                continue
+                            data = getattr(inline, "data", None)
+                            encoded = encode_live_audio_chunk(data)
+                            if not encoded:
+                                continue
+                            await websocket.send_json({
+                                "type": "audio",
+                                "mime": "audio/pcm;rate=24000",
+                                "data": encoded,
+                            })
+
+                    if getattr(server_content, "turn_complete", False):
+                        candidate_answer = " ".join(candidate_turn_parts).strip()
+                        candidate_turn_parts = []
+                        if not candidate_answer:
+                            continue
+
+                        lock = _get_session_lock(session_id)
+                        if not await lock.try_acquire():
+                            await websocket.send_json({
+                                "type": "error",
+                                "code": "in_progress",
+                                "message": "Previous Live answer is still being processed",
+                            })
+                            continue
+                        try:
+                            fresh_session = await AIInterviewSession.find_one(
+                                AIInterviewSession.id == session_obj_id,
+                                AIInterviewSession.user_id == str(user.id),
+                            )
+                            if not fresh_session:
+                                await websocket.send_json({
+                                    "type": "error",
+                                    "code": "not_found",
+                                    "message": "Session no longer exists",
+                                })
+                                continue
+                            session = fresh_session
+                            if session.status != "active":
+                                continue
+
+                            turn = await _process_answer_turn(
+                                session,
+                                candidate_answer,
+                                transport="live",
+                                delivery_metrics={
+                                    "transport": "live",
+                                    "live_latency_ms": max(0, round((time.time() - live_started_ts) * 1000)),
+                                    "barge_in_count": barge_in_count,
+                                    "pause_timestamps": pause_timestamps,
+                                },
+                            )
+                            live_started_ts = time.time()
+                            barge_in_count = 0
+                            pause_timestamps = []
+
+                            if turn["should_end"]:
+                                summary = await _finalize_session(session)
+                                await websocket.send_json({
+                                    "type": "question_done",
+                                    "question": "",
+                                    "action": "finish",
+                                    "should_end": True,
+                                    "summary": summary,
+                                })
+                            else:
+                                next_question = turn["next_question"]
+                                await websocket.send_json({
+                                    "type": "feedback",
+                                    "score": turn["score"],
+                                    "feedback": turn["feedback"],
+                                    "strengths": turn["strengths"],
+                                    "improvements": turn["improvements"],
+                                })
+                                await websocket.send_json({
+                                    "type": "question_done",
+                                    "question": next_question,
+                                    "question_number": turn["question_number"],
+                                    "topic": turn["topic"],
+                                    "difficulty": turn["difficulty"],
+                                    "action": turn["action"],
+                                    "should_end": False,
+                                })
+                                await send_live_text(
+                                    live_session,
+                                    f"Ask the candidate this exact next question: {next_question}",
+                                )
+                        finally:
+                            await lock.arelease()
+
+            client_task = asyncio.create_task(receive_client())
+            gemini_task = asyncio.create_task(receive_gemini())
+            done, pending = await asyncio.wait(
+                {client_task, gemini_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except WebSocketDisconnect:
+        logger.info("Live voice WebSocket disconnected for session %s", session_id)
+    except LiveQuotaError as exc:
+        await websocket.send_json({
+            "type": "error",
+            "code": "quota_exceeded",
+            "message": "Gemini Live quota exceeded",
+        })
+        await websocket.close(code=4003)
+    except LiveUnavailableError as exc:
+        await websocket.send_json({
+            "type": "error",
+            "code": "live_unavailable",
+            "message": "Gemini Live is temporarily unavailable",
+        })
+        await websocket.close(code=4003)
+    except Exception as exc:
+        logger.warning("Live voice relay failed for session %s: %s", session_id, exc)
+        await websocket.send_json({
+            "type": "error",
+            "code": "live_unavailable",
+            "message": "Gemini Live disconnected",
+        })
+        await websocket.close(code=4003)
 
 
 # ─── History & Analytics ──────────────────────────────────────────────────────
