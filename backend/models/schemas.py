@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from typing import Optional
 from datetime import datetime
 
@@ -41,8 +41,7 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: Optional[datetime]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ─── Resume Schemas ────────────────────────────────────────────────────────────
@@ -60,8 +59,7 @@ class ResumeOut(BaseModel):
     has_analysis: bool = False
     overall_score: Optional[float] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ResumeAnalysisRequest(BaseModel):
@@ -98,8 +96,7 @@ class ResumeAnalysisOut(BaseModel):
     target_company: Optional[str] = None
     created_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ResumeInterviewQuestionOut(BaseModel):
@@ -111,5 +108,4 @@ class ResumeInterviewQuestionOut(BaseModel):
     source_section: Optional[str] = None
     source_detail: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

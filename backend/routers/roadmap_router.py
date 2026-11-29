@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from backend.models import User, CodingSubmission, ResumeAnalysis, InterviewSession, AIInterviewSession
 from backend.auth.dependencies import get_current_user
+from backend.ai.resume_context import extract_compact_resume_context
 from backend.data.coding_problems import PROBLEMS
 from backend.services.roadmap_engine import generate_roadmap, analyze_weaknesses, TOPICS, COMPANY_FOCUS, RESOURCES
 
@@ -40,9 +41,10 @@ async def _gather_user_data(user_id: str) -> dict:
     
     resume = {}
     if resume_row:
+        compact = extract_compact_resume_context(resume_row)
         resume = {
             "ats_score": resume_row.ats_score or 0,
-            "skills": (resume_row.skills or "").split(",") if resume_row.skills else [],
+            "skills": compact["skills"] if compact else [],
         }
 
     # Interview data
