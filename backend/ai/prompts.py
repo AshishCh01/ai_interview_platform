@@ -289,12 +289,18 @@ def _format_resume_block(resume_context: Optional[dict[str, Any]]) -> str:
     if resume_context.get("skills"):
         parts.append(f"Skills: {', '.join(resume_context['skills'][:12])}")
     if resume_context.get("projects"):
-        parts.append(f"Projects: {', '.join(resume_context['projects'][:5])}")
+        parts.append(f"Projects: {' | '.join(resume_context['projects'][:4])}")
     if resume_context.get("experience"):
-        parts.append(f"Experience: {', '.join(resume_context['experience'][:4])}")
+        parts.append(f"Experience: {' | '.join(resume_context['experience'][:3])}")
+    if resume_context.get("summary"):
+        parts.append(f"Summary: {str(resume_context['summary'])[:240]}")
     if not parts:
         return ""
-    return "\n\n## Candidate Resume Summary\n" + "\n".join(f"- {p}" for p in parts)
+    return (
+        "\n\n## Candidate Resume Summary\n"
+        + "\n".join(f"- {p}" for p in parts)
+        + "\nUse this context to personalize questions to the candidate's real background when relevant."
+    )
 
 
 def build_system_prompt(
@@ -438,6 +444,7 @@ def fallback_question(
     topic: Optional[str] = None,
     action: str = "start",
     difficulty: str = "medium",
+    resume_context: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     co_fallback = COMPANY_FALLBACKS.get(target_company or "", COMPANY_FALLBACKS["default"])
     questions = co_fallback.get(round_type, co_fallback.get("technical", []))
@@ -446,6 +453,16 @@ def fallback_question(
 
     idx = (max(1, question_num) - 1) % len(questions)
     base_q = questions[idx]
+
+    if topic and topic.startswith("project architecture: "):
+        proj_name = topic.split(": ", 1)[1]
+        base_q = f"Walk me through the architecture, bottlenecks, and scaling trade-offs in your '{proj_name}' project."
+    elif topic and topic.startswith("applied skills: "):
+        skills_str = topic.split(": ", 1)[1]
+        base_q = f"How have you applied {skills_str} in production or project work, and what trade-offs did you make?"
+    elif topic and topic.startswith("experience deep-dive: "):
+        anchor = topic.split(": ", 1)[1]
+        base_q = f"Tell me about a challenging engineering decision or conflict you navigated during '{anchor}'."
 
     if action == "ask_easier_or_hint":
         topic_hint = f" on {topic}" if topic else ""

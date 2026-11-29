@@ -13,6 +13,10 @@ from backend.ai.prompts import (
     get_company_profile,
     get_topic_pool,
 )
+from backend.ai.resume_context import (
+    build_resume_aware_topics_plan,
+    load_user_resume_context,
+)
 from backend.ai.state import (
     InterviewState,
     create_initial_state,
@@ -32,6 +36,7 @@ async def start_interview(
     target_role: Optional[str] = None,
     difficulty: Optional[str] = None,
     max_questions: int = 5,
+    user_id: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
@@ -41,6 +46,19 @@ async def start_interview(
     profile = get_company_profile(target_company)
     company_diff = profile.get("difficulty") if profile else None
     pool = get_topic_pool(target_company, round_type)
+
+    if resume_context is None and user_id:
+        resume_context = await load_user_resume_context(user_id)
+
+    if topics_plan is None:
+        topics_plan = build_resume_aware_topics_plan(
+            topic_pool=pool,
+            round_type=round_type,
+            company=target_company,
+            role=target_role,
+            resume_context=resume_context,
+            max_questions=max_questions,
+        )
 
     state = create_initial_state(
         session_id=session_id,
@@ -90,6 +108,7 @@ async def start_interview(
             topic=state["topic"],
             action="start",
             difficulty=state["difficulty"],
+            resume_context=resume_context,
         )
         question_text = fb["question"]
         source = "fallback"
@@ -111,6 +130,7 @@ async def start_interview(
         "action": "start",
         "action_reason": state["action_reason"],
         "streak": {"good": 0, "weak": 0},
+        "has_resume": bool(resume_context),
         "source": source,
         "state": serialize_state(state),
     }
