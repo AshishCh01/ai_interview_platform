@@ -233,6 +233,7 @@ export default function AIInterviewRoom() {
   const [streak, setStreak] = useState({ good: 0, weak: 0 });
   const [hasResume, setHasResume] = useState(false);
   const [hasJobDescription, setHasJobDescription] = useState(Boolean(jobDescriptionParam));
+  const [memoryWeakTopics, setMemoryWeakTopics] = useState<string[]>([]);
   const [resumeSource, setResumeSource] = useState<'resume' | 'custom_skills' | 'none'>('none');
   const [experienceLevel, setExperienceLevel] = useState(initialExperienceLevel);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'rest_fallback'>(
@@ -383,6 +384,7 @@ export default function AIInterviewRoom() {
           if (ev.experience_level) setExperienceLevel(ev.experience_level);
           if (typeof ev.has_resume === 'boolean') setHasResume(ev.has_resume);
           if (typeof ev.has_job_description === 'boolean') setHasJobDescription(ev.has_job_description);
+          if (Array.isArray(ev.memory_weak_topics)) setMemoryWeakTopics(ev.memory_weak_topics);
           if (ev.resume_source === 'resume' || ev.resume_source === 'custom_skills' || ev.resume_source === 'none') {
             setResumeSource(ev.resume_source);
           }
@@ -620,6 +622,7 @@ export default function AIInterviewRoom() {
       setStreak(data.streak || { good: 0, weak: 0 });
       setHasResume(Boolean(data.has_resume));
       if (typeof data.has_job_description === 'boolean') setHasJobDescription(data.has_job_description);
+      if (Array.isArray(data.memory_weak_topics)) setMemoryWeakTopics(data.memory_weak_topics);
       setResumeSource(
         data.resume_source === 'resume' || data.resume_source === 'custom_skills'
           ? data.resume_source
@@ -1814,6 +1817,17 @@ export default function AIInterviewRoom() {
                       Target JD
                     </span>
                     <StatusBadge tone="accent">Attached</StatusBadge>
+                  </div>
+                )}
+
+                {memoryWeakTopics.length > 0 && (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 space-y-1">
+                    <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      Memory Focus
+                    </span>
+                    <p className="text-[11px] text-foreground/85 leading-snug">
+                      Focusing on prior weak topics: {memoryWeakTopics.slice(0, 3).join(', ')}
+                    </p>
                   </div>
                 )}
 

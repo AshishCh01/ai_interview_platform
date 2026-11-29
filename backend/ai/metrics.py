@@ -27,6 +27,10 @@ class TurnMetric:
     score: Optional[int]
     action: str
     source: str
+    eval_source: str = "fallback"
+    fallback_used: bool = False
+    json_repair_used: bool = False
+    critic_type: Optional[str] = None
     eval_latency_ms: float = 0.0
     gen_latency_ms: float = 0.0
     total_latency_ms: float = 0.0
@@ -58,9 +62,17 @@ class MetricsLogger:
         with self.jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
 
+        fieldnames = list(record.keys())
         write_header = not self.csv_path.exists()
+        if not write_header:
+            with self.csv_path.open("r", encoding="utf-8", newline="") as existing_f:
+                reader = csv.reader(existing_f)
+                existing_header = next(reader, None)
+            if existing_header:
+                fieldnames = existing_header
+
         with self.csv_path.open("a", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(record.keys()))
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
             if write_header:
                 writer.writeheader()
             writer.writerow(record)

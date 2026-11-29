@@ -95,6 +95,11 @@ class InterviewState(TypedDict, total=False):
     last_answer: str
     last_score: Optional[int]
     last_evaluation: Optional[dict[str, Any]]
+    critic_type: Optional[str]
+    critic_details: Optional[dict[str, Any]]
+    design_pillars_covered: list[str]
+    probe_hint: Optional[str]
+    memory_weak_topics: list[str]
 
     action: str
     action_reason: str
@@ -178,6 +183,7 @@ def create_initial_state(
     story_context: Optional[list[dict[str, Any]]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
+    memory_weak_topics: Optional[list[str]] = None,
 ) -> InterviewState:
     """Create the initial InterviewState for a new interview session."""
     norm_exp = normalize_experience_level(experience_level)
@@ -219,6 +225,11 @@ def create_initial_state(
         last_answer="",
         last_score=None,
         last_evaluation=None,
+        critic_type=None,
+        critic_details=None,
+        design_pillars_covered=[],
+        probe_hint=None,
+        memory_weak_topics=list(memory_weak_topics or []),
         action="start",
         action_reason="Opening question",
         action_history=["start"],
@@ -273,6 +284,11 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     data.setdefault("code_snapshot", None)
     data.setdefault("code_language", None)
     data.setdefault("diagram_snapshot", None)
+    data.setdefault("critic_type", None)
+    data.setdefault("critic_details", None)
+    data.setdefault("design_pillars_covered", [])
+    data.setdefault("probe_hint", None)
+    data.setdefault("memory_weak_topics", [])
     data.setdefault("command", "answer")
     data.setdefault("last_hint", None)
     data.setdefault("hints_used", 0)
