@@ -1,5 +1,6 @@
-"""State schema and state initialization helpers for the LangGraph interview agent."""
+"""State schema and state initialization/serialization helpers for the LangGraph interview agent."""
 
+import copy
 from typing import Any, Optional, TypedDict
 
 DIFFICULTY_LEVELS: tuple[str, ...] = ("easy", "medium", "hard")
@@ -68,10 +69,12 @@ class InterviewState(TypedDict, total=False):
 
     action: str
     action_reason: str
+    action_history: list[str]
     next_question: str
     question_source: str
 
     resume_context: Optional[dict[str, Any]]
+    force_end: bool
     should_end: bool
     transport: str
     metrics: dict[str, Any]
@@ -148,10 +151,40 @@ def create_initial_state(
         last_evaluation=None,
         action="start",
         action_reason="Opening question",
+        action_history=["start"],
         next_question="",
         question_source="fallback",
         resume_context=resume_context,
+        force_end=False,
         should_end=False,
         transport=transport,
         metrics={},
     )
+
+
+def serialize_state(state: InterviewState) -> dict[str, Any]:
+    """Return a JSON-safe deep copy of InterviewState for MongoDB persistence."""
+    return copy.deepcopy(dict(state))
+
+
+def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
+    """Restore an InterviewState from persisted JSON/dict data with safe defaults."""
+    data = copy.deepcopy(raw or {})
+    data.setdefault("round_type", "technical")
+    data["difficulty"] = normalize_difficulty(data.get("difficulty"))
+    data.setdefault("difficulty_history", [data["difficulty"]])
+    data.setdefault("good_streak", 0)
+    data.setdefault("weak_streak", 0)
+    data.setdefault("topics_plan", [{"topic": data.get("topic", "general engineering"), "target_questions": 2, "weight": 1.0}])
+    data.setdefault("topic_index", 0)
+    data.setdefault("asked_per_topic", {})
+    data.setdefault("question_num", 1)
+    data.setdefault("max_questions", 5)
+    data.setdefault("history", [])
+    data.setdefault("action", "start")
+    data.setdefault("action_reason", "")
+    data.setdefault("action_history", [data["action"]])
+    data.setdefault("force_end", False)
+    data.setdefault("should_end", False)
+    data.setdefault("metrics", {})
+    return InterviewState(**data)
