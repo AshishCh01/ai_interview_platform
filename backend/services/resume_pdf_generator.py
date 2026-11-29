@@ -1,5 +1,5 @@
 """
-IntelliCode AI — HTML/CSS Resume PDF Generator
+ProbeAI — HTML/CSS Resume PDF Generator
 Uses Jinja2 templates + xhtml2pdf for premium, ATS-friendly PDF output.
 
 Public API:
@@ -419,6 +419,6 @@ def _reportlab_fallback(ctx: dict, filepath: Path) -> str:
 
     story.append(Spacer(1,10))
     story.append(thin())
-    story.append(Paragraph(f"<i>Optimized for {ctx['company']} — {ctx['role']}  |  IntelliCode AI  |  {ctx['date']}</i>", foot_s))
+    story.append(Paragraph(f"<i>Optimized for {ctx['company']} — {ctx['role']}  |  ProbeAI  |  {ctx['date']}</i>", foot_s))
     doc.build(story)
     return str(filepath.resolve())

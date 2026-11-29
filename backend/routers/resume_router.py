@@ -15,8 +15,8 @@ from backend.auth.dependencies import get_current_user
 from backend.core.config import PROJECT_ROOT
 from backend.models.schemas import ResumeAnalysisRequest
 from backend.services.resume_ai_engine import (
-    extract_text_from_pdf,
-    extract_resume_sections,
+    extract_text_from_resume,
+    extract_resume_sections_structured,
     analyze_resume,
     generate_interview_questions,
 )
@@ -88,17 +88,31 @@ def _serialize_analysis(analysis: ResumeAnalysis) -> dict:
 
 # ─── Upload Resume ────────────────────────────────────────────────────────────
 
+ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+DOCX_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/octet-stream",
+    "application/zip",
+}
+
+
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_resume(
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
 ):
-    """Upload a PDF resume."""
-    # Validate file type
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(400, "Only PDF files are accepted.")
-    if file.content_type and file.content_type != "application/pdf":
-        raise HTTPException(400, "Only PDF files are accepted.")
+    """Upload a PDF or DOCX resume (up to 5 MB)."""
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(400, "Only PDF and DOCX files are accepted.")
+
+    ctype = (file.content_type or "").lower()
+    if ctype:
+        if ext == ".pdf" and ctype not in ("application/pdf", "application/octet-stream"):
+            raise HTTPException(400, "Only PDF and DOCX files are accepted.")
+        if ext == ".docx" and ctype not in DOCX_MIME_TYPES:
+            raise HTTPException(400, "Only PDF and DOCX files are accepted.")
 
     # Read and validate size
     content = await file.read()
@@ -109,7 +123,7 @@ async def upload_resume(
 
     # Save file
     user_dir = _ensure_upload_dir(str(user.id))
-    stored_name = f"{uuid.uuid4().hex}.pdf"
+    stored_name = f"{uuid.uuid4().hex}{ext}"
     file_path = user_dir / stored_name
     file_path.write_bytes(content)
 
@@ -223,17 +237,17 @@ async def analyze_resume_endpoint(
     if not resume:
         raise HTTPException(404, "Resume not found.")
 
-    # 1. Extract text from PDF
+    # 1. Extract text from PDF or DOCX
     try:
-        text = extract_text_from_pdf(resume.file_path)
+        text = extract_text_from_resume(resume.file_path)
     except Exception as e:
-        raise HTTPException(500, f"Failed to parse PDF: {str(e)}")
+        raise HTTPException(500, f"Failed to parse resume file: {str(e)}")
 
     if not text or len(text.strip()) < 20:
-        raise HTTPException(400, "Could not extract meaningful text from the PDF. Ensure the PDF contains selectable text (not scanned images).")
+        raise HTTPException(400, "Could not extract meaningful text from the resume. Ensure it contains selectable text (not scanned images).")
 
-    # 2. Extract sections
-    parsed = extract_resume_sections(text)
+    # 2. Extract structured sections (Gemini + Pydantic primary, regex fallback)
+    parsed = await extract_resume_sections_structured(text)
 
     # 3. Run AI analysis
     target_role = body.target_role if body else None
@@ -486,8 +500,8 @@ async def optimize_resume_endpoint(
 
     # Re-parse resume text for full data
     try:
-        text = extract_text_from_pdf(resume.file_path)
-        parsed_data = extract_resume_sections(text)
+        text = extract_text_from_resume(resume.file_path)
+        parsed_data = await extract_resume_sections_structured(text)
     except Exception as e:
         raise HTTPException(500, f"Failed to re-parse resume: {str(e)}")
 
@@ -680,10 +694,10 @@ async def preview_optimized_resume(
     if not resume:
         raise HTTPException(404, "Resume not found.")
 
-    # Re-parse PDF text
+    # Re-parse resume text
     try:
-        text = extract_text_from_pdf(resume.file_path)
-        original_parsed = extract_resume_sections(text)
+        text = extract_text_from_resume(resume.file_path)
+        original_parsed = await extract_resume_sections_structured(text)
     except Exception as exc:
         raise HTTPException(500, f"Failed to re-parse resume: {exc}")
 

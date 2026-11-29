@@ -5,6 +5,18 @@ import time
 from typing import Any, Optional, TypedDict
 
 DIFFICULTY_LEVELS: tuple[str, ...] = ("easy", "medium", "hard")
+EXPERIENCE_LEVELS: tuple[str, ...] = ("student_intern", "fresher", "mid", "senior")
+
+_EXPERIENCE_ALIASES: dict[str, str] = {
+    "student_intern": "student_intern",
+    "student": "student_intern",
+    "intern": "student_intern",
+    "fresher": "fresher",
+    "new_grad": "fresher",
+    "mid": "mid",
+    "mid_level": "mid",
+    "senior": "senior",
+}
 
 _DIFFICULTY_ALIASES: dict[str, str] = {
     "easy": "easy",
@@ -19,9 +31,19 @@ _DIFFICULTY_ALIASES: dict[str, str] = {
 }
 
 
+def normalize_experience_level(value: Optional[str]) -> str:
+    """Normalize experience level into ('student_intern', 'fresher', 'mid', 'senior')."""
+    if value:
+        key = value.strip().lower().replace("-", "_").replace(" ", "_")
+        if key in _EXPERIENCE_ALIASES:
+            return _EXPERIENCE_ALIASES[key]
+    return "fresher"
+
+
 def normalize_difficulty(
     value: Optional[str],
     fallback: Optional[str] = None,
+    experience_level: Optional[str] = None,
 ) -> str:
     """Normalize UI/company difficulty labels into ('easy', 'medium', 'hard')."""
     for candidate in (value, fallback):
@@ -29,6 +51,8 @@ def normalize_difficulty(
             key = candidate.strip().lower()
             if key in _DIFFICULTY_ALIASES:
                 return _DIFFICULTY_ALIASES[key]
+    if normalize_experience_level(experience_level) == "student_intern" and experience_level is not None:
+        return "easy"
     return "medium"
 
 
@@ -78,6 +102,8 @@ class InterviewState(TypedDict, total=False):
     question_source: str
 
     resume_context: Optional[dict[str, Any]]
+    job_description: Optional[str]
+    experience_level: str
     force_end: bool
     should_end: bool
     transport: str
@@ -115,6 +141,16 @@ def build_default_topics_plan(
     return plan
 
 
+def sanitize_job_description(text: Optional[str], max_chars: int = 4000) -> Optional[str]:
+    """Normalize and cap user-pasted target job description text."""
+    if not text:
+        return None
+    cleaned = " ".join(str(text).split()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_chars]
+
+
 def create_initial_state(
     session_id: str,
     round_type: str,
@@ -127,12 +163,19 @@ def create_initial_state(
     mode: str = "questions",
     duration_mins: Optional[int] = None,
     deadline_ts: Optional[float] = None,
+    experience_level: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
+    job_description: Optional[str] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> InterviewState:
     """Create the initial InterviewState for a new interview session."""
-    norm_diff = normalize_difficulty(difficulty, fallback=company_difficulty)
+    norm_exp = normalize_experience_level(experience_level)
+    norm_diff = normalize_difficulty(
+        difficulty,
+        fallback=company_difficulty,
+        experience_level=norm_exp if experience_level is not None else None,
+    )
     norm_mode = "timed" if mode == "timed" else "questions"
     eff_duration = duration_mins if norm_mode == "timed" else None
     eff_deadline = deadline_ts
@@ -172,6 +215,8 @@ def create_initial_state(
         next_question="",
         question_source="fallback",
         resume_context=resume_context,
+        job_description=sanitize_job_description(job_description),
+        experience_level=norm_exp,
         force_end=False,
         should_end=False,
         transport=transport,
@@ -188,6 +233,7 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     """Restore an InterviewState from persisted JSON/dict data with safe defaults."""
     data = copy.deepcopy(raw or {})
     data.setdefault("round_type", "technical")
+    data["experience_level"] = normalize_experience_level(data.get("experience_level"))
     data["difficulty"] = normalize_difficulty(data.get("difficulty"))
     data.setdefault("difficulty_history", [data["difficulty"]])
     data.setdefault("good_streak", 0)
@@ -204,6 +250,7 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     data.setdefault("action", "start")
     data.setdefault("action_reason", "")
     data.setdefault("action_history", [data["action"]])
+    data.setdefault("job_description", None)
     data.setdefault("force_end", False)
     data.setdefault("should_end", False)
     data.setdefault("metrics", {})

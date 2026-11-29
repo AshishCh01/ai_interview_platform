@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Building2, ArrowRight, Clock, ListChecks } from 'lucide-react';
-import { authFetch } from '@/services/api';
+import { Search, Building2, ArrowRight, Clock, ListChecks, Upload, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { authFetch, authFetchFormData, extractApiError } from '@/services/api';
 import { cn } from '@/lib/utils';
 import { AppShell } from '@/components/layout/AppShell';
 import {
@@ -39,6 +40,23 @@ interface CompanyItem {
   difficulty: string;
   rounds: string[];
 }
+
+type ExperienceLevel = 'student_intern' | 'fresher' | 'mid' | 'senior';
+
+interface ResumeOption {
+  id: string;
+  original_filename: string;
+  version: number;
+  has_analysis: boolean;
+  overall_score?: number | null;
+}
+
+const EXPERIENCE_OPTIONS: Array<{ key: ExperienceLevel; label: string }> = [
+  { key: 'student_intern', label: 'Student / Intern (Easy start)' },
+  { key: 'fresher', label: 'Fresher / New Grad' },
+  { key: 'mid', label: 'Mid-Level (1–3 Yrs)' },
+  { key: 'senior', label: 'Senior' },
+];
 
 function difficultyTone(diff: string): 'success' | 'warning' | 'danger' | 'neutral' {
   const d = diff.toLowerCase();
@@ -88,7 +106,33 @@ export default function CompanySelection() {
   const [mode, setMode] = useState<'questions' | 'timed'>('questions');
   const [numQ, setNumQ] = useState<number[]>([5]);
   const [durationMins, setDurationMins] = useState<number>(30);
+  const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>('fresher');
+  const [resumes, setResumes] = useState<ResumeOption[]>([]);
+  const [selectedResumeVal, setSelectedResumeVal] = useState<string>('none');
+  const [customSkillsText, setCustomSkillsText] = useState('');
+  const [quickUploading, setQuickUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
+
+  const loadResumes = useCallback(async (preferId?: string) => {
+    try {
+      const res = await authFetch('/resume/list');
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: ResumeOption[] = Array.isArray(data) ? data : [];
+      setResumes(list);
+      if (preferId && list.some((r) => r.id === preferId)) {
+        setSelectedResumeVal(preferId);
+      } else if (list.length > 0) {
+        const analyzed = list.find((r) => r.has_analysis) || list[0];
+        setSelectedResumeVal((prev) => (prev !== 'none' && list.some((r) => r.id === prev) ? prev : analyzed.id));
+      } else {
+        setSelectedResumeVal('none');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadCompanies = useCallback(async () => {
     setLoading(true);
@@ -107,7 +151,39 @@ export default function CompanySelection() {
 
   useEffect(() => {
     loadCompanies();
-  }, [loadCompanies]);
+    loadResumes();
+  }, [loadCompanies, loadResumes]);
+
+  const handleQuickUpload = async (file?: File) => {
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.pdf') && !lower.endsWith('.docx')) {
+      toast.error('Only PDF and DOCX files are accepted.');
+      return;
+    }
+    setQuickUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const upRes = await authFetchFormData('/resume/upload', fd);
+      const upData = await upRes.json().catch(() => null);
+      if (!upRes.ok) throw new Error(extractApiError(upData, 'Upload failed.'));
+      const newId = upData?.id;
+      if (newId) {
+        await authFetch(`/resume/${newId}/analyze`, {
+          method: 'POST',
+          body: JSON.stringify({ target_company: selectedCompany?.name, target_role: role }),
+        });
+        await loadResumes(newId);
+        toast.success(`"${file.name}" uploaded & analyzed.`);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Quick upload failed.');
+    } finally {
+      setQuickUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   const filtered = useMemo(
     () =>
@@ -139,16 +215,24 @@ export default function CompanySelection() {
               ? 'technical'
               : 'behavioral';
 
+    const useResume = selectedResumeVal !== 'none' && resumes.some((r) => r.id === selectedResumeVal);
     const params = new URLSearchParams({
       company: selectedCompany.name,
       role,
       difficulty: selectedCompany.difficulty,
       mode,
+      experience_level: experienceLevel,
+      use_resume: String(useResume),
     });
     if (mode === 'timed') {
       params.set('duration', String(durationMins));
     } else {
       params.set('questions', String(numQ[0]));
+    }
+    if (useResume) {
+      params.set('resume_id', selectedResumeVal);
+    } else if (customSkillsText.trim()) {
+      params.set('custom_skills', customSkillsText.trim());
     }
 
     navigate(`/ai-interview/${mappedRound}?${params.toString()}`);
@@ -298,6 +382,81 @@ export default function CompanySelection() {
                       </SelectContent>
                     </Select>
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="company-exp">Experience Level</Label>
+                      <Select
+                        value={experienceLevel}
+                        onValueChange={(v) => setExperienceLevel(v as ExperienceLevel)}
+                      >
+                        <SelectTrigger id="company-exp">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {EXPERIENCE_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.key} value={opt.key}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="company-resume">Resume Context</Label>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                          className="hidden"
+                          onChange={(e) => handleQuickUpload(e.target.files?.[0])}
+                        />
+                        <button
+                          type="button"
+                          disabled={quickUploading}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          {quickUploading ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <Upload className="size-3" />
+                          )}
+                          {quickUploading ? 'Uploading…' : 'Upload PDF/DOCX'}
+                        </button>
+                      </div>
+                      <Select value={selectedResumeVal} onValueChange={setSelectedResumeVal}>
+                        <SelectTrigger id="company-resume">
+                          <SelectValue placeholder="Choose resume" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {resumes.map((r) => (
+                            <SelectItem key={r.id} value={r.id}>
+                              {r.original_filename} (v{r.version})
+                            </SelectItem>
+                          ))}
+                          <SelectItem value="none">None — Standard Only</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {selectedResumeVal === 'none' && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="company-skills" className="text-xs text-muted-foreground">
+                        Optional Quick Skills (comma-separated)
+                      </Label>
+                      <Input
+                        id="company-skills"
+                        value={customSkillsText}
+                        onChange={(e) => setCustomSkillsText(e.target.value)}
+                        placeholder="e.g., Python, React, SQL, DSA"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  )}
 
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Users,
@@ -14,14 +14,59 @@ import {
   Layers,
   Clock,
   ListChecks,
+  FileText,
+  Upload,
+  Sparkles,
+  GraduationCap,
+  Loader2,
+  Plus,
+  X,
+  AlertCircle,
+  Briefcase,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { authFetch, authFetchFormData, extractApiError } from '@/services/api';
 import { AppShell } from '@/components/layout/AppShell';
 import { PageHeader, StatusBadge } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+
+type ExperienceLevel = 'student_intern' | 'fresher' | 'mid' | 'senior';
+
+interface ResumeOption {
+  id: string;
+  original_filename: string;
+  version: number;
+  has_analysis: boolean;
+  overall_score?: number | null;
+}
+
+const EXPERIENCE_LEVELS: Array<{
+  key: ExperienceLevel;
+  label: string;
+  hint: string;
+}> = [
+  { key: 'student_intern', label: 'Student / Intern', hint: 'Easy start · CS basics' },
+  { key: 'fresher', label: 'Fresher / New Grad', hint: '0–1 yrs · Fundamentals' },
+  { key: 'mid', label: 'Mid-Level (1–3 Yrs)', hint: 'APIs & trade-offs' },
+  { key: 'senior', label: 'Senior', hint: 'Scale & architecture' },
+];
+
+const QUICK_SKILL_SUGGESTIONS = ['Python', 'Java', 'React', 'SQL', 'DSA', 'C++', 'TypeScript', 'Node.js'];
 
 const ROUNDS = [
   {
@@ -59,6 +104,14 @@ const ROUNDS = [
     desc: 'Conflict resolution, ownership, and project delivery using the STAR method.',
     focus: 'Leadership & Execution',
   },
+  {
+    key: 'resume_grill',
+    icon: FileText,
+    title: 'Resume & Project Deep-Dive',
+    desc: 'Deep questioning on your actual resume projects, architectural choices, bugs, and skills.',
+    focus: 'Your Projects & Skills',
+    requiresResume: true,
+  },
 ];
 
 const QUESTION_PRESETS = [
@@ -75,17 +128,168 @@ export default function InterviewLobby() {
   const [mode, setMode] = useState<'questions' | 'timed'>('questions');
   const [numQ, setNumQ] = useState<number[]>([5]);
   const [durationMins, setDurationMins] = useState<number>(30);
+
+  const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>('fresher');
+  const [resumes, setResumes] = useState<ResumeOption[]>([]);
+  const [resumesLoading, setResumesLoading] = useState(true);
+  const [selectedResumeVal, setSelectedResumeVal] = useState<string>('none');
+  const [customSkills, setCustomSkills] = useState<string[]>([]);
+  const [skillInput, setSkillInput] = useState('');
+  const [showJd, setShowJd] = useState(false);
+  const [jobDescription, setJobDescription] = useState('');
+  const [quickUploading, setQuickUploading] = useState(false);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
 
+  const fetchResumes = useCallback(async (preferId?: string) => {
+    setResumesLoading(true);
+    try {
+      const res = await authFetch('/resume/list');
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: ResumeOption[] = Array.isArray(data) ? data : [];
+      setResumes(list);
+      if (preferId && list.some((r) => r.id === preferId)) {
+        setSelectedResumeVal(preferId);
+      } else if (list.length > 0) {
+        const analyzed = list.find((r) => r.has_analysis) || list[0];
+        setSelectedResumeVal((prev) => (prev !== 'none' && list.some((r) => r.id === prev) ? prev : analyzed.id));
+      } else {
+        setSelectedResumeVal('none');
+      }
+    } catch {
+      // non-blocking; user can still start without resume
+    } finally {
+      setResumesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchResumes();
+  }, [fetchResumes]);
+
+  const activeResume = resumes.find((r) => r.id === selectedResumeVal) || null;
+  const useResume = selectedResumeVal !== 'none' && activeResume !== null;
+  const hasReadyResume = useResume && Boolean(activeResume?.has_analysis);
+
+  const handleQuickUpload = async (file?: File) => {
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.pdf') && !lower.endsWith('.docx')) {
+      toast.error('Please upload a PDF or DOCX file.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('File too large. Maximum size is 5 MB.');
+      return;
+    }
+    setQuickUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const upRes = await authFetchFormData('/resume/upload', fd);
+      const upData = await upRes.json().catch(() => null);
+      if (!upRes.ok) {
+        throw new Error(extractApiError(upData, 'Resume upload failed.'));
+      }
+      const newId = upData?.id;
+      if (!newId) throw new Error('Upload succeeded but resume ID was missing.');
+
+      const anRes = await authFetch(`/resume/${newId}/analyze`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const anData = await anRes.json().catch(() => null);
+      if (!anRes.ok) {
+        await fetchResumes(newId);
+        throw new Error(extractApiError(anData, 'Uploaded, but automatic analysis failed.'));
+      }
+
+      await fetchResumes(newId);
+      toast.success(`"${file.name}" uploaded and analyzed for your interview.`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Quick upload failed.');
+    } finally {
+      setQuickUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleAnalyzeSelected = async (resumeId: string) => {
+    setAnalyzingId(resumeId);
+    try {
+      const res = await authFetch(`/resume/${resumeId}/analyze`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(extractApiError(data, 'Resume analysis failed.'));
+      }
+      await fetchResumes(resumeId);
+      toast.success('Resume analyzed and ready.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not analyze resume.');
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
+  const toggleSkill = (skill: string) => {
+    const trimmed = skill.trim();
+    if (!trimmed) return;
+    setCustomSkills((prev) =>
+      prev.some((s) => s.toLowerCase() === trimmed.toLowerCase())
+        ? prev.filter((s) => s.toLowerCase() !== trimmed.toLowerCase())
+        : prev.length < 12
+          ? [...prev, trimmed]
+          : prev,
+    );
+  };
+
+  const addSkillFromInput = () => {
+    const parts = skillInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setCustomSkills((prev) => {
+      const next = [...prev];
+      for (const p of parts) {
+        if (next.length < 12 && !next.some((s) => s.toLowerCase() === p.toLowerCase())) {
+          next.push(p);
+        }
+      }
+      return next;
+    });
+    setSkillInput('');
+  };
+
   const selectedRound = ROUNDS.find((r) => r.key === selected);
+  const blockedForResumeGrill = selected === 'resume_grill' && !hasReadyResume;
 
   const handleStart = () => {
-    if (!selected) return;
+    if (!selected || blockedForResumeGrill) return;
+    const params = new URLSearchParams({
+      mode,
+      experience_level: experienceLevel,
+      use_resume: String(useResume),
+    });
     if (mode === 'timed') {
-      navigate(`/ai-interview/${selected}?mode=timed&duration=${durationMins}`);
+      params.set('duration', String(durationMins));
     } else {
-      navigate(`/ai-interview/${selected}?mode=questions&questions=${numQ[0]}`);
+      params.set('questions', String(numQ[0]));
     }
+    if (useResume && activeResume) {
+      params.set('resume_id', activeResume.id);
+    } else if (customSkills.length > 0) {
+      params.set('custom_skills', customSkills.join(','));
+    }
+    const cleanJd = jobDescription.trim();
+    navigate(`/ai-interview/${selected}?${params.toString()}`, {
+      state: cleanJd ? { jobDescription: cleanJd } : undefined,
+    });
   };
 
   return (
@@ -118,7 +322,7 @@ export default function InterviewLobby() {
           <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
             1. Choose Round Type
           </Label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {ROUNDS.map((round) => {
               const Icon = round.icon;
               const isSelected = selected === round.key;
@@ -146,12 +350,19 @@ export default function InterviewLobby() {
                       >
                         <Icon className="size-4" />
                       </span>
-                      {isSelected && (
-                        <StatusBadge tone="accent">
-                          <Check className="size-3" />
-                          Selected
-                        </StatusBadge>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {round.requiresResume && (
+                          <StatusBadge tone={hasReadyResume ? 'success' : 'warning'}>
+                            {hasReadyResume ? 'Resume Ready' : 'Requires Resume'}
+                          </StatusBadge>
+                        )}
+                        {isSelected && (
+                          <StatusBadge tone="accent">
+                            <Check className="size-3" />
+                            Selected
+                          </StatusBadge>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <h3 className="text-sm font-semibold text-foreground">{round.title}</h3>
@@ -167,6 +378,290 @@ export default function InterviewLobby() {
               );
             })}
           </div>
+        </section>
+
+        {/* Candidate Profile & Resume */}
+        <section className="space-y-2.5">
+          <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            2. Candidate Profile &amp; Resume (Optional except Deep-Dive)
+          </Label>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Experience Level */}
+            <Card className="lg:col-span-5 shadow-none">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-medium flex items-center gap-2">
+                  <GraduationCap className="size-4 text-primary" />
+                  Experience Level
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Calibrates starting difficulty, question framing, and grading expectations.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {EXPERIENCE_LEVELS.map((lvl) => {
+                  const active = experienceLevel === lvl.key;
+                  return (
+                    <button
+                      key={lvl.key}
+                      type="button"
+                      onClick={() => setExperienceLevel(lvl.key)}
+                      className={cn(
+                        'text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer',
+                        active
+                          ? 'border-primary bg-primary/10 ring-1 ring-primary/25'
+                          : 'border-border bg-background hover:bg-accent/40',
+                      )}
+                    >
+                      <div className="text-xs font-semibold text-foreground">{lvl.label}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">{lvl.hint}</div>
+                    </button>
+                  );
+                })}
+              </CardContent>
+            </Card>
+
+            {/* Resume Selection / Quick Upload / Optional Skills */}
+            <Card className="lg:col-span-7 shadow-none">
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <CardTitle className="text-sm font-medium flex items-center gap-2">
+                      <FileText className="size-4 text-primary" />
+                      Resume &amp; Skills Context
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Attach a resume for project-tailored questions, add quick skills, or start with standard questions.
+                    </CardDescription>
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    className="hidden"
+                    onChange={(e) => handleQuickUpload(e.target.files?.[0])}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={quickUploading}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {quickUploading ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="size-3.5" />
+                    )}
+                    {quickUploading ? 'Uploading & Analyzing…' : 'Quick Upload PDF / DOCX'}
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {resumesLoading ? (
+                  <p className="text-xs text-muted-foreground">Checking your uploaded resumes…</p>
+                ) : resumes.length > 0 ? (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                      <Select value={selectedResumeVal} onValueChange={setSelectedResumeVal}>
+                        <SelectTrigger className="flex-1 h-9 text-xs" aria-label="Select resume for interview">
+                          <SelectValue placeholder="Choose a resume" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {resumes.map((r) => (
+                            <SelectItem key={r.id} value={r.id}>
+                              {r.original_filename} (v{r.version})
+                              {r.has_analysis
+                                ? r.overall_score != null
+                                  ? ` · Score ${Math.round(r.overall_score)}`
+                                  : ' · Analyzed'
+                                : ' · Needs analysis'}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value="none">None — Standard Questions Only</SelectItem>
+                        </SelectContent>
+                      </Select>
+
+                      {useResume && activeResume && !activeResume.has_analysis && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={analyzingId === activeResume.id}
+                          onClick={() => handleAnalyzeSelected(activeResume.id)}
+                        >
+                          {analyzingId === activeResume.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="size-3.5" />
+                          )}
+                          Analyze Now
+                        </Button>
+                      )}
+                    </div>
+
+                    {useResume && activeResume && !activeResume.has_analysis && (
+                      <p className="text-[11px] text-warning">
+                        This resume has not been analyzed yet. Click &ldquo;Analyze Now&rdquo; so the interviewer can read your projects and skills.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-border bg-muted/25 px-3.5 py-3 text-xs text-muted-foreground flex items-start gap-2.5">
+                    <Sparkles className="size-4 text-primary shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-medium text-foreground">
+                        No resume uploaded yet — uploading a PDF or DOCX unlocks project &amp; skill-tailored questions.
+                      </p>
+                      <p className="mt-0.5">
+                        Use <strong>Quick Upload PDF / DOCX</strong> above, add quick skills below, or start right away with standard round questions.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional Quick Skills fallback when no resume is attached */}
+                {!useResume && (
+                  <div className="space-y-2 pt-1 border-t border-border/60">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="lobby-quick-skills" className="text-xs text-muted-foreground">
+                        Optional Quick Skills (for tailored topics without a resume)
+                      </Label>
+                      {customSkills.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomSkills([])}
+                          className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_SKILL_SUGGESTIONS.map((sk) => {
+                        const active = customSkills.some((s) => s.toLowerCase() === sk.toLowerCase());
+                        return (
+                          <button
+                            key={sk}
+                            type="button"
+                            onClick={() => toggleSkill(sk)}
+                            className={cn(
+                              'px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer',
+                              active
+                                ? 'border-primary bg-primary/10 text-primary'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {sk}
+                          </button>
+                        );
+                      })}
+                      {customSkills
+                        .filter(
+                          (sk) => !QUICK_SKILL_SUGGESTIONS.some((s) => s.toLowerCase() === sk.toLowerCase()),
+                        )
+                        .map((sk) => (
+                          <span
+                            key={sk}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-primary bg-primary/10 text-primary text-[11px] font-medium"
+                          >
+                            {sk}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${sk}`}
+                              onClick={() => toggleSkill(sk)}
+                              className="cursor-pointer"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <Input
+                        id="lobby-quick-skills"
+                        value={skillInput}
+                        onChange={(e) => setSkillInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addSkillFromInput();
+                          }
+                        }}
+                        placeholder="Add custom skill (e.g., FastAPI, MongoDB) and press Enter…"
+                        className="h-8 text-xs"
+                      />
+                      <Button type="button" variant="outline" size="sm" className="h-8" onClick={addSkillFromInput}>
+                        <Plus className="size-3.5" />
+                        Add
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Collapsible Target Job Description */}
+          <Card className="shadow-none">
+            <CardHeader className="py-3">
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowJd((v) => !v)}
+                  className="flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <Briefcase className="size-4 text-primary shrink-0" />
+                  <div>
+                    <span className="text-sm font-medium text-foreground">
+                      Paste Target Job Description (Optional)
+                    </span>
+                    <p className="text-xs text-muted-foreground">
+                      Focuses questions on the overlap and gaps between your profile and the target role requirements.
+                    </p>
+                  </div>
+                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {jobDescription.trim() && (
+                    <StatusBadge tone="accent">JD Attached</StatusBadge>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowJd((v) => !v)}
+                    aria-expanded={showJd}
+                  >
+                    {showJd ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                    {showJd ? 'Hide' : 'Add JD'}
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+            {showJd && (
+              <CardContent className="pt-0 space-y-2">
+                <Textarea
+                  id="lobby-target-jd"
+                  value={jobDescription}
+                  onChange={(e) => setJobDescription(e.target.value.slice(0, 4000))}
+                  rows={4}
+                  maxLength={4000}
+                  placeholder="Paste the job description or required skills (e.g., Python, FastAPI, Redis, distributed systems, REST APIs)…"
+                />
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>{jobDescription.length}/4000 characters</span>
+                  {jobDescription && (
+                    <button
+                      type="button"
+                      onClick={() => setJobDescription('')}
+                      className="hover:text-foreground cursor-pointer"
+                    >
+                      Clear JD
+                    </button>
+                  )}
+                </div>
+              </CardContent>
+            )}
+          </Card>
         </section>
 
         {/* Session Configuration */}
@@ -299,8 +794,21 @@ export default function InterviewLobby() {
                 Questions stream over WebSocket with automatic REST fallback. Answer by typing or browser voice dictation.
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <Button onClick={handleStart} disabled={!selected} className="w-full">
+            <CardContent className="space-y-2.5">
+              {blockedForResumeGrill && (
+                <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground flex items-start gap-2">
+                  <AlertCircle className="size-4 text-warning shrink-0 mt-0.5" />
+                  <span>
+                    Resume &amp; Project Deep-Dive requires an uploaded and analyzed resume. Use{' '}
+                    <strong>Quick Upload PDF</strong> above or select another round.
+                  </span>
+                </div>
+              )}
+              <Button
+                onClick={handleStart}
+                disabled={!selected || blockedForResumeGrill || quickUploading}
+                className="w-full"
+              >
                 {selectedRound ? `Start ${selectedRound.title}` : 'Select a round'}
                 <ArrowRight className="size-4" />
               </Button>

@@ -168,6 +168,15 @@ TOPIC_POOLS: dict[str, dict[str, list[str]]] = {
         "Netflix": ["global video streaming CDN", "adaptive bitrate delivery", "chaos resilience & circuit breakers", "multi-region active-active", "telemetry & observability"],
         "default": ["URL shortener & base62", "distributed rate limiter", "notification & message queue", "caching & eviction strategy", "database sharding & replication", "real-time chat architecture"],
     },
+    "resume_grill": {
+        "default": [
+            "project architecture & component boundaries",
+            "engineering trade-offs & bottlenecks",
+            "hardest bug & root-cause debugging",
+            "data modeling & API design decisions",
+            "testing, deployment & lessons learned",
+        ],
+    },
 }
 
 # ─── Fallback Questions (company-specific) ───────────────────────────────────
@@ -270,6 +279,13 @@ COMPANY_FALLBACKS: dict[str, dict[str, list[str]]] = {
             "Design a scalable news feed / timeline service for millions of users with fan-out on write vs. fan-out on read trade-offs.",
             "How would you design a distributed key-value store? Discuss partitioning, consistent hashing, and replication.",
         ],
+        "resume_grill": [
+            "Pick the most technically challenging project on your resume and walk through its end-to-end architecture and key trade-offs.",
+            "Tell me about the hardest bug you encountered in one of your projects — how did you diagnose and fix it?",
+            "Why did you choose your primary database or framework in your main project over the alternatives?",
+            "If your main project suddenly received 10x more traffic or users, what would break first and how would you fix it?",
+            "What part of your resume project would you redesign today if you started over, and why?",
+        ],
     },
 }
 
@@ -328,22 +344,100 @@ def _format_resume_block(resume_context: Optional[dict[str, Any]]) -> str:
     )
 
 
+EXPERIENCE_GUIDANCE: dict[str, str] = {
+    "student_intern": (
+        "Candidate level: Student / Intern (college learner). Focus on CS fundamentals, data structures, "
+        "problem-solving clarity, and college/personal projects. Avoid assuming multi-year production microservices "
+        "scale unless a senior company target explicitly asks."
+    ),
+    "fresher": (
+        "Candidate level: Fresher / New Grad (0-1 years experience). Focus on core CS fundamentals, clean code, "
+        "foundational system concepts, and academic/personal projects."
+    ),
+    "mid": (
+        "Candidate level: Mid-Level Engineer (1-3+ years experience). Probe practical production engineering, "
+        "debugging, API/DB trade-offs, and end-to-end ownership."
+    ),
+    "senior": (
+        "Candidate level: Senior Engineer. Probe deep architectural trade-offs, scalability, reliability, "
+        "cross-team leadership, and failure-mode analysis."
+    ),
+}
+
+
+def _format_jd_block(
+    job_description: Optional[str],
+    resume_context: Optional[dict[str, Any]] = None,
+) -> str:
+    if not job_description:
+        return ""
+    cleaned = " ".join(str(job_description).split()).strip()
+    if not cleaned:
+        return ""
+    snippet = cleaned[:600] + ("…" if len(cleaned) > 600 else "")
+    jd_lower = cleaned.lower()
+    known_terms = (
+        "python", "java", "javascript", "typescript", "go", "c++", "sql", "postgresql",
+        "mysql", "mongodb", "redis", "kafka", "docker", "kubernetes", "aws", "azure",
+        "gcp", "react", "next.js", "fastapi", "django", "flask", "node.js", "graphql",
+        "rest api", "microservices", "distributed systems", "caching", "ci/cd",
+        "pytorch", "tensorflow", "langchain", "system design",
+    )
+    jd_reqs = [t for t in known_terms if t in jd_lower]
+    overlap_line = ""
+    if jd_reqs and resume_context:
+        res_blob = " ".join([
+            *(s.lower() for s in (resume_context.get("skills") or [])),
+            " ".join(resume_context.get("projects") or []).lower(),
+            " ".join(resume_context.get("experience") or []).lower(),
+        ])
+        matched = [t for t in jd_reqs if t in res_blob][:6]
+        missing = [t for t in jd_reqs if t not in res_blob][:6]
+        parts = []
+        if matched:
+            parts.append(f"Matched skills: {', '.join(matched)}")
+        if missing:
+            parts.append(f"Potential gaps to probe: {', '.join(missing)}")
+        if parts:
+            overlap_line = "\n- " + " | ".join(parts)
+    elif jd_reqs:
+        overlap_line = f"\n- Key JD skills: {', '.join(jd_reqs[:8])}"
+
+    return (
+        "\n\n## Target Job Description Requirements\n"
+        f"- Summary: {snippet}{overlap_line}\n"
+        "Focus questions on the overlap and gaps between the candidate's background and these target JD requirements."
+    )
+
+
 def build_system_prompt(
     company: Optional[str],
     role: Optional[str],
     round_type: str,
     difficulty: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
+    experience_level: str = "fresher",
+    job_description: Optional[str] = None,
 ) -> str:
     profile = get_company_profile(company)
     role_ctx = get_role_context(role)
     diff = difficulty or (profile["difficulty"] if profile else "Intermediate")
     resume_block = _format_resume_block(resume_context)
+    jd_block = _format_jd_block(job_description, resume_context)
+    exp_note = EXPERIENCE_GUIDANCE.get(experience_level or "fresher", EXPERIENCE_GUIDANCE["fresher"])
+    grill_note = (
+        "\n\n## Resume & Project Deep-Dive Focus\n"
+        "Anchor questions directly in the candidate's listed projects, architectural choices, bugs/edge cases, "
+        "trade-offs, and stated skills. Ask concrete 'why' and 'how' follow-ups."
+        if round_type == "resume_grill"
+        else ""
+    )
 
     if not profile:
         return (
             f"You are a professional {round_type} interviewer. Ask one clear, focused question.\n"
-            f"Role focus: {role_ctx}. Difficulty: {diff}.{resume_block}"
+            f"Role focus: {role_ctx}. Difficulty: {diff}.\n"
+            f"{exp_note}{grill_note}{resume_block}{jd_block}"
         )
 
     focus_map = {
@@ -352,6 +446,7 @@ def build_system_prompt(
         "hr": profile["hr_focus"],
         "dsa": ["algorithms", "data structures", "coding optimization"],
         "system_design": ["distributed systems", "scalability", "architecture trade-offs"],
+        "resume_grill": ["project architecture", "technical trade-offs", "debugging & bug postmortems", "applied skills"],
     }
     focus_areas = focus_map.get(round_type, profile["technical_focus"])
 
@@ -362,6 +457,9 @@ Culture: {profile['culture']}
 Interview Style: {profile['interview_style']}
 Difficulty Level: {diff}
 
+## Experience Calibration
+{exp_note}
+
 ## Focus Areas for This Round
 {chr(10).join(f'- {f}' for f in focus_areas)}
 
@@ -369,11 +467,11 @@ Difficulty Level: {diff}
 {role_ctx}
 
 ## Signature {company} Topics
-{', '.join(profile['signature_topics'])}{resume_block}
+{', '.join(profile['signature_topics'])}{grill_note}{resume_block}{jd_block}
 
 ## Rules
 1. Ask exactly ONE focused question — no multiple questions at once
-2. Make the question authentically feel like a real {company} interview
+2. Make the question authentically feel like a real {company} interview calibrated to the candidate's experience level
 3. For technical: use {company}-specific terminology and context
 4. For behavioral: {"reference specific Leadership Principles" if company == "Amazon" else f"frame around {company}'s culture"}
 5. Avoid: {profile.get('avoid', 'generic questions')}
@@ -437,6 +535,7 @@ def build_scoring_prompt(
     answer: str,
     target_company: Optional[str] = None,
     target_role: Optional[str] = None,
+    experience_level: str = "fresher",
 ) -> str:
     profile = get_company_profile(target_company)
     company_ctx = (
@@ -450,16 +549,45 @@ def build_scoring_prompt(
         else ""
     )
 
-    return f"""You are a senior interviewer at {target_company or 'a top tech company'} evaluating a candidate for {target_role or 'SDE'}.
+    level = experience_level or "fresher"
+    if level == "student_intern":
+        persona = (
+            f"You are a supportive technical interviewer{f' at {target_company}' if target_company else ''} "
+            f"evaluating a college student / intern candidate for {target_role or 'an internship / entry-level role'}."
+        )
+        calibration_note = (
+            "\nCalibration: Evaluate logical CS fundamentals, problem-solving clarity, and college/personal project "
+            "reasoning fairly. Do NOT penalize for lacking multi-year production microservices scale unless the question explicitly asked for it."
+        )
+    elif level == "fresher":
+        persona = (
+            f"You are a technical interviewer{f' at {target_company}' if target_company else ''} "
+            f"evaluating a fresher / new-grad candidate for {target_role or 'SDE'}."
+        )
+        calibration_note = "\nCalibration: Expect solid CS fundamentals, clear reasoning, and practical project depth."
+    elif level == "mid":
+        persona = (
+            f"You are an experienced interviewer at {target_company or 'a tech company'} "
+            f"evaluating a mid-level candidate for {target_role or 'SDE'}."
+        )
+        calibration_note = "\nCalibration: Expect practical production trade-offs, debugging rigor, and ownership."
+    else:
+        persona = (
+            f"You are a senior/staff interviewer at {target_company or 'a top tech company'} "
+            f"evaluating a senior candidate for {target_role or 'Senior SDE'}."
+        )
+        calibration_note = "\nCalibration: Expect deep architectural reasoning, scalability, and failure-mode awareness."
+
+    return f"""{persona}
 
 Question: {question}
 Candidate's Answer: {answer}
 
-Round type: {round_type}{company_ctx}{lp_note}
+Round type: {round_type}{calibration_note}{company_ctx}{lp_note}
 
 Score 0-100 and give specific, actionable feedback.
 Respond EXACTLY as JSON:
-{{"score": <int>, "feedback": "<2-3 sentences>", "strengths": ["<str>", "<str>"], "improvements": ["<str>", "<str>"], "company_fit": "<1 sentence on fit for {target_company or 'this company'}>"}}"""
+{{"score": <int>, "feedback": "<2-3 sentences>", "strengths": ["<str>", "<str>"], "improvements": ["<str>", "<str>"], "company_fit": "<1 sentence on fit for {target_company or 'this role'}>"}}"""
 
 
 def fallback_question(
@@ -515,6 +643,7 @@ def fallback_score(answer: str, round_type: str) -> dict[str, Any]:
         "technical": ["algorithm", "system", "design", "database", "api", "scalable", "complexity"],
         "dsa": ["complexity", "time", "space", "o(n)", "o(log n)", "hash", "tree", "graph", "dp", "edge case"],
         "system_design": ["cache", "shard", "partition", "queue", "load balancer", "latency", "throughput", "consistency", "replication"],
+        "resume_grill": ["project", "architecture", "trade-off", "bug", "latency", "scale", "implemented", "built", "learned"],
         "behavioral": ["situation", "action", "result", "led", "improved", "learned", "challenge"],
         "hr": ["team", "growth", "goal", "passionate", "experience", "skills", "motivated"],
     }

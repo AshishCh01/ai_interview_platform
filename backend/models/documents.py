@@ -105,6 +105,10 @@ class AIInterviewSession(Document):
     mode: str = "questions"
     duration_mins: Optional[int] = None
     deadline_ts: Optional[float] = None
+    experience_level: str = "fresher"
+    use_resume: bool = True
+    resume_id: Optional[str] = None
+    job_description: Optional[str] = None
     current_topic: Optional[str] = None
     difficulty_history: List[str] = Field(default_factory=list)
     agent_state: Optional[dict[str, Any]] = None

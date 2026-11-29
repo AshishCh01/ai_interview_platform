@@ -117,19 +117,58 @@ def extract_compact_resume_context(
     }
 
 
-async def load_user_resume_context(user_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """Load the user's latest ResumeAnalysis from MongoDB as a compact summary."""
-    if not user_id:
+def build_custom_skills_context(custom_skills: Optional[list[str]]) -> Optional[dict[str, Any]]:
+    """Build a compact resume-like context solely from user-provided skill tags."""
+    if not custom_skills:
+        return None
+    skills: list[str] = []
+    seen: set[str] = set()
+    for raw in custom_skills:
+        name = _truncate(str(raw or ""), 40)
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            skills.append(name)
+        if len(skills) >= MAX_SKILLS:
+            break
+    if not skills:
+        return None
+    return {
+        "skills": skills,
+        "projects": [],
+        "project_names": [],
+        "experience": [],
+        "summary": "",
+    }
+
+
+async def load_user_resume_context(
+    user_id: Optional[str],
+    resume_id: Optional[str] = None,
+    use_resume: bool = True,
+) -> Optional[dict[str, Any]]:
+    """Load the user's ResumeAnalysis (specific resume_id if given, else latest) as a compact summary."""
+    if not user_id or not use_resume:
         return None
     try:
-        analysis = (
-            await ResumeAnalysis.find(ResumeAnalysis.user_id == str(user_id))
-            .sort(-ResumeAnalysis.created_at)
-            .first_or_none()
-        )
+        if resume_id:
+            analysis = (
+                await ResumeAnalysis.find(
+                    ResumeAnalysis.resume_id == str(resume_id),
+                    ResumeAnalysis.user_id == str(user_id),
+                )
+                .sort(-ResumeAnalysis.created_at)
+                .first_or_none()
+            )
+        else:
+            analysis = (
+                await ResumeAnalysis.find(ResumeAnalysis.user_id == str(user_id))
+                .sort(-ResumeAnalysis.created_at)
+                .first_or_none()
+            )
         return extract_compact_resume_context(analysis)
     except Exception as exc:
-        logger.warning("Could not load resume analysis for user %s: %s", user_id, exc)
+        logger.warning("Could not load resume analysis for user %s (resume_id=%s): %s", user_id, resume_id, exc)
         return None
 
 
@@ -155,6 +194,52 @@ _SKILL_TO_TOPIC_HINTS: dict[str, list[str]] = {
 }
 
 
+_JD_TECH_TERMS: tuple[str, ...] = (
+    "python", "java", "javascript", "typescript", "go", "c++", "sql", "postgresql",
+    "mysql", "mongodb", "redis", "kafka", "docker", "kubernetes", "aws", "azure",
+    "gcp", "react", "next.js", "fastapi", "django", "flask", "node.js", "graphql",
+    "rest api", "microservices", "distributed systems", "caching", "ci/cd",
+    "pytorch", "tensorflow", "langchain", "system design",
+)
+
+
+def extract_jd_context(
+    job_description: Optional[str],
+    resume_context: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Extract compact requirements, overlap, and gaps from an optional target JD."""
+    if not job_description:
+        return None
+    clean_jd = re.sub(r"\s+", " ", str(job_description)).strip()
+    if not clean_jd:
+        return None
+
+    jd_lower = clean_jd.lower()
+    jd_skills: list[str] = []
+    for term in _JD_TECH_TERMS:
+        pattern = r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])"
+        if re.search(pattern, jd_lower):
+            jd_skills.append(term)
+
+    resume_skills_lower = {
+        s.lower() for s in ((resume_context or {}).get("skills") or [])
+    }
+    resume_blob = " ".join([
+        *resume_skills_lower,
+        " ".join((resume_context or {}).get("projects") or []).lower(),
+        " ".join((resume_context or {}).get("experience") or []).lower(),
+    ])
+    overlap = [t for t in jd_skills if t in resume_blob]
+    gaps = [t for t in jd_skills if t not in resume_blob]
+
+    return {
+        "excerpt": _truncate(clean_jd, 500),
+        "skills": jd_skills[:12],
+        "overlap": overlap[:8],
+        "gaps": gaps[:8],
+    }
+
+
 def build_resume_aware_topics_plan(
     topic_pool: list[str],
     round_type: str,
@@ -162,23 +247,28 @@ def build_resume_aware_topics_plan(
     role: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
     max_questions: int = 5,
+    job_description: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """Build a topic plan weighted by resume skills/projects, role, and company pool."""
-    if not resume_context:
+    """Build a topic plan weighted by resume skills/projects, target JD, role, and company pool."""
+    jd_ctx = extract_jd_context(job_description, resume_context=resume_context)
+    if not resume_context and not jd_ctx:
         return build_default_topics_plan(topic_pool, max_questions=max_questions)
 
     pool = list(topic_pool or ["general engineering"])
-    skills = [s.lower() for s in (resume_context.get("skills") or [])]
-    project_names = list(resume_context.get("project_names") or [])
-    projects_blob = " ".join(resume_context.get("projects") or []).lower()
-    exp_blob = " ".join(resume_context.get("experience") or []).lower()
+    res_ctx = resume_context or {}
+    skills = [s.lower() for s in (res_ctx.get("skills") or [])]
+    jd_skills = [s.lower() for s in (jd_ctx.get("skills") or [])] if jd_ctx else []
+    project_names = list(res_ctx.get("project_names") or [])
+    projects_blob = " ".join(res_ctx.get("projects") or []).lower()
+    exp_blob = " ".join(res_ctx.get("experience") or []).lower()
     role_blob = (ROLE_PROFILES.get(role or "", role or "")).lower()
+    jd_blob = (jd_ctx.get("excerpt") or "").lower() if jd_ctx else ""
     resume_text = " ".join([*skills, projects_blob, exp_blob])
 
-    # Score existing pool topics by overlap with resume skills + role context
+    # Score existing pool topics by overlap with resume skills + JD requirements + role context
     scored: list[tuple[float, int, str]] = []
     expanded_hints: set[str] = set()
-    for sk in skills:
+    for sk in [*skills, *jd_skills]:
         expanded_hints.add(sk)
         for token in re.findall(r"[a-z0-9\+\.#]+", sk):
             expanded_hints.add(token)
@@ -195,22 +285,38 @@ def build_resume_aware_topics_plan(
             weight += 0.5
         if any(tok in resume_text for tok in re.findall(r"[a-z]{3,}", t_low)):
             weight += 0.5
+        if jd_blob and any(tok in jd_blob for tok in re.findall(r"[a-z]{3,}", t_low)):
+            weight += 1.0
         # Keep deterministic tie-break via original index
         scored.append((round(weight, 2), -idx, topic))
 
     scored.sort(reverse=True)
 
-    # Inject a resume-anchored topic when available so the interview probes real work
+    # Inject a resume-anchored and/or JD-aligned topic when available
     candidate_topics: list[tuple[str, float]] = []
-    if round_type in ("technical", "system_design", "dsa"):
+    if round_type == "resume_grill":
+        for pname in project_names[:2]:
+            candidate_topics.append((f"project architecture: {pname}", 3.0))
+        if res_ctx.get("experience"):
+            candidate_topics.append((f"experience deep-dive: {res_ctx['experience'][0][:60]}", 2.6))
+        if res_ctx.get("skills"):
+            top_skills = ", ".join(res_ctx["skills"][:4])
+            candidate_topics.append((f"applied skills: {top_skills}", 2.3))
+    elif round_type in ("technical", "system_design", "dsa"):
         if project_names:
             candidate_topics.append((f"project architecture: {project_names[0]}", 2.5))
-        elif resume_context.get("skills"):
-            top_skills = ", ".join(resume_context["skills"][:3])
+        elif res_ctx.get("skills"):
+            top_skills = ", ".join(res_ctx["skills"][:3])
             candidate_topics.append((f"applied skills: {top_skills}", 2.0))
-    elif round_type in ("behavioral", "hr") and (project_names or resume_context.get("experience")):
+    elif round_type in ("behavioral", "hr") and (project_names or res_ctx.get("experience")):
         anchor = project_names[0] if project_names else "past experience"
         candidate_topics.append((f"experience deep-dive: {anchor}", 2.0))
+
+    if jd_ctx:
+        if jd_ctx["gaps"]:
+            candidate_topics.append((f"JD requirements & gap probe: {', '.join(jd_ctx['gaps'][:3])}", 2.4))
+        elif jd_ctx["skills"]:
+            candidate_topics.append((f"target JD alignment: {', '.join(jd_ctx['skills'][:3])}", 2.1))
 
     for weight, _, topic in scored:
         candidate_topics.append((topic, weight))

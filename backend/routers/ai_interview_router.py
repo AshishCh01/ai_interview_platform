@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from backend.ai import service as ai_service
 from backend.ai.prompts import get_company_profile, get_topic_pool
+from backend.ai.resume_context import build_custom_skills_context
 from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
 from backend.auth.jwt_handler import verify_access_token
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ai-interview", tags=["AI Interview"])
 ws_router = APIRouter(tags=["AI Interview WebSocket"])
 
-VALID_ROUND_TYPES = ("hr", "technical", "behavioral", "dsa", "system_design")
+VALID_ROUND_TYPES = ("hr", "technical", "behavioral", "dsa", "system_design", "resume_grill")
 _session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
@@ -39,13 +40,18 @@ def _get_session_lock(session_id: str) -> asyncio.Lock:
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 class StartRequest(BaseModel):
-    round_type: str  # hr | technical | behavioral | dsa | system_design
+    round_type: str  # hr | technical | behavioral | dsa | system_design | resume_grill
     target_company: Optional[str] = None
     target_role: Optional[str] = None
     difficulty: Optional[str] = None
     max_questions: int = Field(default=5, ge=1, le=20)
     mode: Literal["questions", "timed"] = "questions"
     duration_mins: Optional[int] = Field(default=None, ge=5, le=90)
+    use_resume: bool = True
+    resume_id: Optional[str] = None
+    experience_level: Literal["student_intern", "fresher", "mid", "senior"] = "fresher"
+    custom_skills: Optional[list[str]] = None
+    job_description: Optional[str] = Field(default=None, max_length=4000)
 
 
 class RespondRequest(BaseModel):
@@ -78,6 +84,8 @@ def _reconstruct_state_from_session(
         mode=getattr(session, "mode", "questions") or "questions",
         duration_mins=getattr(session, "duration_mins", None),
         deadline_ts=getattr(session, "deadline_ts", None),
+        experience_level=getattr(session, "experience_level", "fresher") or "fresher",
+        job_description=getattr(session, "job_description", None),
     )
     state["question_num"] = max(1, session.total_questions or 1)
     state["current_question"] = last_question
@@ -248,11 +256,32 @@ async def start_interview(
     if payload.round_type not in VALID_ROUND_TYPES:
         raise HTTPException(400, f"round_type must be one of {', '.join(VALID_ROUND_TYPES)}")
 
+    uid = str(current_user.id)
+    pre_resolved_ctx: Optional[dict[str, Any]] = None
+    pre_resolved_source: Optional[str] = None
+    if payload.round_type == "resume_grill":
+        if payload.use_resume:
+            if payload.resume_id is not None:
+                pre_resolved_ctx = await ai_service.load_user_resume_context(uid, resume_id=payload.resume_id)
+            else:
+                pre_resolved_ctx = await ai_service.load_user_resume_context(uid)
+            if pre_resolved_ctx:
+                pre_resolved_source = "resume"
+        if not pre_resolved_ctx and payload.custom_skills:
+            pre_resolved_ctx = build_custom_skills_context(payload.custom_skills)
+            if pre_resolved_ctx:
+                pre_resolved_source = "custom_skills"
+        if not pre_resolved_ctx:
+            raise HTTPException(
+                400,
+                "Resume & Project Deep-Dive requires an analyzed resume or custom skills. Please upload and analyze a resume (or add quick skills) first.",
+            )
+
     eff_duration = (payload.duration_mins or 30) if payload.mode == "timed" else None
     deadline_ts = (time.time() + eff_duration * 60) if (payload.mode == "timed" and eff_duration) else None
 
     session = AIInterviewSession(
-        user_id=str(current_user.id),
+        user_id=uid,
         round_type=payload.round_type,
         status="active",
         target_company=payload.target_company,
@@ -262,6 +291,10 @@ async def start_interview(
         mode=payload.mode,
         duration_mins=eff_duration,
         deadline_ts=deadline_ts,
+        experience_level=payload.experience_level,
+        use_resume=payload.use_resume,
+        resume_id=payload.resume_id,
+        job_description=payload.job_description,
     )
     await session.insert()
 
@@ -275,7 +308,14 @@ async def start_interview(
         mode=payload.mode,
         duration_mins=eff_duration,
         deadline_ts=deadline_ts,
-        user_id=str(current_user.id),
+        user_id=uid,
+        use_resume=payload.use_resume,
+        resume_id=payload.resume_id,
+        experience_level=payload.experience_level,
+        custom_skills=payload.custom_skills,
+        job_description=payload.job_description,
+        resume_context=pre_resolved_ctx,
+        resume_source=pre_resolved_source,
         transport="rest",
     )
 
@@ -308,6 +348,9 @@ async def start_interview(
         "action_reason": res["action_reason"],
         "streak": res["streak"],
         "has_resume": res["has_resume"],
+        "has_job_description": res.get("has_job_description", False),
+        "resume_source": res.get("resume_source", "none"),
+        "experience_level": res.get("experience_level", payload.experience_level),
         "max_questions": payload.max_questions,
         "mode": payload.mode,
         "duration_mins": eff_duration,
@@ -414,6 +457,14 @@ async def _build_session_snapshot(session: AIInterviewSession) -> dict[str, Any]
             )
 
     agent_state = session.agent_state or {}
+    ctx = agent_state.get("resume_context")
+    if isinstance(ctx, dict) and (ctx.get("projects") or ctx.get("experience") or ctx.get("summary")):
+        inferred_source = "resume"
+    elif isinstance(ctx, dict) and ctx.get("skills"):
+        inferred_source = "custom_skills"
+    else:
+        inferred_source = "none"
+
     payload: dict[str, Any] = {
         "type": "session_state",
         "session_id": str(session.id),
@@ -426,6 +477,10 @@ async def _build_session_snapshot(session: AIInterviewSession) -> dict[str, Any]
         "mode": agent_state.get("mode", getattr(session, "mode", "questions") or "questions"),
         "duration_mins": agent_state.get("duration_mins", getattr(session, "duration_mins", None)),
         "deadline_ts": agent_state.get("deadline_ts", getattr(session, "deadline_ts", None)),
+        "experience_level": agent_state.get("experience_level", getattr(session, "experience_level", "fresher") or "fresher"),
+        "has_resume": bool(ctx),
+        "has_job_description": bool(agent_state.get("job_description") or getattr(session, "job_description", None)),
+        "resume_source": inferred_source,
         "current_question": agent_state.get("current_question", last_question),
         "topic": agent_state.get("topic", session.current_topic or ""),
         "difficulty": agent_state.get("difficulty", session.difficulty or "medium"),
@@ -628,7 +683,7 @@ async def get_analytics(
         AIInterviewSession.status == "completed",
     ).sort(-AIInterviewSession.created_at).to_list()
 
-    by_type = {"hr": [], "technical": [], "behavioral": [], "dsa": [], "system_design": []}
+    by_type = {"hr": [], "technical": [], "behavioral": [], "dsa": [], "system_design": [], "resume_grill": []}
     for s in sessions:
         if s.avg_score is not None:
             by_type.setdefault(s.round_type, []).append(s.avg_score)
