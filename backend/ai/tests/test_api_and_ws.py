@@ -153,8 +153,22 @@ def _setup_fake_db(monkeypatch):
         async def get(cls, oid):
             return users_store.get(str(oid))
 
-    user_a = SimpleNamespace(id=PydanticObjectId(), email="a@test.ai", name="User A", is_active=True)
-    user_b = SimpleNamespace(id=PydanticObjectId(), email="b@test.ai", name="User B", is_active=True)
+    user_a = SimpleNamespace(
+        id=PydanticObjectId(),
+        email="a@test.ai",
+        name="User A",
+        avatar_url=None,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    user_b = SimpleNamespace(
+        id=PydanticObjectId(),
+        email="b@test.ai",
+        name="User B",
+        avatar_url=None,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
     users_store[str(user_a.id)] = user_a
     users_store[str(user_b.id)] = user_b
 
@@ -397,3 +411,58 @@ def test_websocket_fallback_without_gemini(monkeypatch):
         assert "decision" in types_seen
         assert events[-1]["source"] == "fallback"
         assert events[-1]["question"]
+
+
+def test_websocket_ping_empty_answer_and_explicit_end(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    token_a = create_access_token(str(user_a.id))
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        sid = client.post("/ai-interview/start", json={"round_type": "behavioral", "max_questions": 5}).json()["session_id"]
+    finally:
+        app.dependency_overrides.clear()
+
+    # Missing token field in auth message
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws_bad:
+        ws_bad.send_json({"type": "auth"})
+        err = ws_bad.receive_json()
+        assert err["type"] == "error"
+        assert err["code"] == "unauthorized"
+
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+        ws.send_json({"type": "auth", "token": token_a})
+        assert ws.receive_json()["type"] == "session_state"
+
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}
+
+        # Empty answer returns error without closing socket
+        ws.send_json({"type": "answer", "answer": "   "})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+
+        # Explicit early end
+        ws.send_json({"type": "end"})
+        done = ws.receive_json()
+        assert done["type"] == "question_done"
+        assert done["should_end"] is True
+        assert done["summary"]["status"] == "completed"
+
+
+def test_existing_feature_routes_still_load(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        assert client.get("/health").status_code == 200
+        assert client.get("/ai-interview/companies").status_code == 200
+        assert client.get("/coding/roadmap").status_code == 200
+        assert client.get("/coding/company-paths").status_code == 200
+        assert client.get("/roadmap/topics").status_code == 200
+        assert client.get("/roadmap/companies").status_code == 200
+        assert client.get("/users/me").status_code == 200
+    finally:
+        app.dependency_overrides.clear()

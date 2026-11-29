@@ -110,6 +110,7 @@ export default function AIInterviewRoom() {
   }, [qNum]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     timerRef.current = setInterval(() => setTimer(t => t + 1), 1000);
     return () => {
       unmountedRef.current = true;
