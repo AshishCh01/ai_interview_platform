@@ -740,3 +740,134 @@ def test_resume_upload_accepts_docx_and_rejects_unsupported(monkeypatch, tmp_pat
         assert res_bad.status_code == 400
     finally:
         app.dependency_overrides.clear()
+
+
+def test_coaching_rewrite_retry_and_export_endpoints(monkeypatch):
+    user_a, user_b, sessions_store, messages_store = _setup_fake_db(monkeypatch)
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    async def fake_resume(uid, resume_id=None):
+        return {
+            "skills": ["Python", "Redis", "FastAPI"],
+            "projects": ["RateGuard: Distributed token bucket in Redis"],
+            "project_names": ["RateGuard"],
+            "experience": ["Backend Intern — Cut latency 35%"],
+            "summary": "Backend engineer",
+        }
+
+    monkeypatch.setattr(ai_service, "load_user_resume_context", fake_resume)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        start_res = client.post(
+            "/ai-interview/start",
+            json={
+                "round_type": "technical",
+                "target_company": "Google",
+                "target_role": "SDE",
+                "max_questions": 1,
+                "experience_level": "student_intern",
+            },
+        )
+        assert start_res.status_code == 200
+        sid = start_res.json()["session_id"]
+        q1_text = start_res.json()["question"]
+
+        # Complete session with a short/weak answer
+        turn_res = client.post(
+            "/ai-interview/respond",
+            json={"session_id": sid, "answer": "Use a hash map."},
+        )
+        assert turn_res.status_code == 200
+        assert turn_res.json()["should_end"] is True
+        orig_avg = turn_res.json()["summary"]["avg_score"]
+        orig_msg_count = len(messages_store.docs)
+
+        # 1. /rewrite-answer — fallback mode grounded in resume_context
+        rw_fb = client.post(
+            f"/ai-interview/sessions/{sid}/rewrite-answer",
+            json={"question": q1_text, "user_answer": "Use a hash map.", "topic": "graph traversal"},
+        )
+        assert rw_fb.status_code == 200
+        rw_fb_data = rw_fb.json()
+        assert rw_fb_data["source"] == "fallback"
+        assert "RateGuard" in rw_fb_data["model_answer"]
+        assert len(rw_fb_data["key_takeaways"]) >= 1
+        assert rw_fb_data["structure_tip"]
+
+        # 2. /rewrite-answer & /retry-question — Gemini path
+        captured_prompts = []
+
+        async def fake_gemini_json(prompt: str, system_instruction: str = None):
+            captured_prompts.append(prompt)
+            if "model_answer" in prompt:
+                return {
+                    "model_answer": "Grounded in RateGuard, I would apply BFS/DFS with O(V+E) time.",
+                    "key_takeaways": ["State complexity", "Reference project work"],
+                    "structure_tip": "Lead with the core algorithm then verify edge cases.",
+                }
+            return {
+                "score": 91,
+                "feedback": "Strong improvement with clear complexity and edge cases.",
+                "strengths": ["Clear Big-O", "Concrete edge cases"],
+                "improvements": ["Mention space bounds"],
+                "company_fit": "Great fit.",
+            }
+
+        monkeypatch.setattr(gemini_service, "HAS_GEMINI", True)
+        monkeypatch.setattr(gemini_service, "generate_json_response", fake_gemini_json)
+
+        rw_gem = client.post(
+            f"/ai-interview/sessions/{sid}/rewrite-answer",
+            json={"question": q1_text, "user_answer": "Use a hash map."},
+        )
+        assert rw_gem.status_code == 200
+        assert rw_gem.json()["source"] == "gemini"
+        assert "RateGuard" in captured_prompts[0]
+
+        retry_res = client.post(
+            f"/ai-interview/sessions/{sid}/retry-question",
+            json={
+                "question": q1_text,
+                "new_answer": "We traverse with BFS using a queue in O(V+E) time and O(V) space, handling cycles with a visited set.",
+                "topic": "graph traversal",
+                "difficulty": "medium",
+            },
+        )
+        assert retry_res.status_code == 200
+        rt_data = retry_res.json()
+        assert rt_data["previous_score"] == orig_avg
+        assert rt_data["retry_score"] == 91.0
+        assert rt_data["score_delta"] == round(91.0 - orig_avg, 1)
+        assert rt_data["eval_source"] == "gemini"
+        # Ensure original session history/avg_score were NOT mutated
+        assert len(messages_store.docs) == orig_msg_count
+        assert sessions_store.docs[0].avg_score == orig_avg
+
+        # 3. /export?format=md and ?format=pdf
+        md_res = client.get(f"/ai-interview/sessions/{sid}/export?format=md")
+        assert md_res.status_code == 200
+        assert "text/markdown" in md_res.headers["content-type"]
+        assert "attachment;" in md_res.headers["content-disposition"]
+        assert "ProbeAI Interview Coaching Packet" in md_res.text
+        assert q1_text in md_res.text
+
+        pdf_res = client.get(f"/ai-interview/sessions/{sid}/export?format=pdf")
+        assert pdf_res.status_code == 200
+        assert pdf_res.headers["content-type"] == "application/pdf"
+        assert pdf_res.content.startswith(b"%PDF-")
+
+        # 4. Ownership check: another user gets 404 on rewrite, retry, and export
+        app.dependency_overrides[get_current_user] = lambda: user_b
+        assert client.post(
+            f"/ai-interview/sessions/{sid}/rewrite-answer",
+            json={"question": q1_text},
+        ).status_code == 404
+        assert client.post(
+            f"/ai-interview/sessions/{sid}/retry-question",
+            json={"question": q1_text, "new_answer": "Another answer attempt."},
+        ).status_code == 404
+        assert client.get(f"/ai-interview/sessions/{sid}/export?format=md").status_code == 404
+    finally:
+        app.dependency_overrides.clear()

@@ -9,16 +9,18 @@ from typing import Any, Awaitable, Callable, Literal, Optional
 from weakref import WeakValueDictionary
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from backend.ai import service as ai_service
-from backend.ai.prompts import get_company_profile, get_topic_pool
+from backend.ai.prompts import build_scoring_prompt, fallback_score, get_company_profile, get_topic_pool
 from backend.ai.resume_context import build_custom_skills_context
 from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
 from backend.auth.jwt_handler import verify_access_token
+from backend.core import gemini_service
 from backend.models import AIInterviewMessage, AIInterviewSession, User
+from backend.services.interview_export import render_interview_markdown, render_interview_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,22 @@ class RespondRequest(BaseModel):
 
 class EndRequest(BaseModel):
     session_id: str
+
+
+class RewriteAnswerRequest(BaseModel):
+    question: str
+    user_answer: Optional[str] = None
+    topic: Optional[str] = None
+    difficulty: Optional[str] = None
+    feedback: Optional[str] = None
+
+
+class RetryQuestionRequest(BaseModel):
+    question: str
+    new_answer: str
+    topic: Optional[str] = None
+    difficulty: Optional[str] = None
+    previous_score: Optional[float] = None
 
 
 # ─── Shared Session Helpers ───────────────────────────────────────────────────
@@ -175,30 +193,25 @@ async def _process_answer_turn(
     }
 
 
-async def _finalize_session(session: AIInterviewSession) -> dict[str, Any]:
-    """Compute final stats/trajectory and mark the session completed (idempotent)."""
+async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]:
+    """Read session answers and trajectory without mutating active session status."""
     answers = await AIInterviewMessage.find(
         AIInterviewMessage.session_id == str(session.id),
         AIInterviewMessage.role == "candidate",
     ).sort(AIInterviewMessage.created_at).to_list()
 
     scores = [a.score for a in answers if a.score is not None]
-    avg = round(sum(scores) / len(scores), 1) if scores else 0
-
-    if session.status != "completed":
-        duration = (
+    computed_avg = round(sum(scores) / len(scores), 1) if scores else 0
+    avg = session.avg_score if (session.status == "completed" and session.avg_score is not None) else computed_avg
+    duration = (
+        session.duration_secs or 0
+        if session.status == "completed"
+        else (
             int((datetime.now(timezone.utc) - session.created_at.replace(tzinfo=timezone.utc)).total_seconds())
             if session.created_at
             else 0
         )
-        session.status = "completed"
-        session.avg_score = avg
-        session.duration_secs = duration
-        session.completed_at = datetime.now(timezone.utc)
-        await session.save()
-    else:
-        duration = session.duration_secs or 0
-        avg = session.avg_score if session.avg_score is not None else avg
+    )
 
     answer_data = []
     for a in answers:
@@ -217,9 +230,15 @@ async def _finalize_session(session: AIInterviewSession) -> dict[str, Any]:
         )
 
     trajectory = ai_service.end_interview(session.agent_state)
+    agent_state = session.agent_state or {}
     return {
         "session_id": str(session.id),
-        "status": "completed",
+        "status": session.status,
+        "round_type": session.round_type,
+        "target_company": session.target_company,
+        "target_role": session.target_role,
+        "experience_level": agent_state.get("experience_level", getattr(session, "experience_level", "fresher") or "fresher"),
+        "created_at": session.created_at.isoformat() if session.created_at else None,
         "total_questions": len(answers),
         "avg_score": avg,
         "duration_secs": duration,
@@ -229,6 +248,19 @@ async def _finalize_session(session: AIInterviewSession) -> dict[str, Any]:
         "topics_covered": trajectory["topics_covered"],
         "final_difficulty": trajectory["final_difficulty"] or session.difficulty,
     }
+
+
+async def _finalize_session(session: AIInterviewSession) -> dict[str, Any]:
+    """Compute final stats/trajectory and mark the session completed (idempotent)."""
+    report = await _collect_session_report(session)
+    if session.status != "completed":
+        session.status = "completed"
+        session.avg_score = report["avg_score"]
+        session.duration_secs = report["duration_secs"]
+        session.completed_at = datetime.now(timezone.utc)
+        await session.save()
+        report["status"] = "completed"
+    return report
 
 
 async def _get_session_for_user(session_id: str, user_id: str) -> AIInterviewSession:
@@ -386,6 +418,246 @@ async def end_interview(
 ):
     session = await _get_session_for_user(payload.session_id, str(current_user.id))
     return await _finalize_session(session)
+
+
+def _fallback_rewrite_answer(
+    question: str,
+    round_type: str,
+    topic: Optional[str],
+    resume_context: Optional[dict[str, Any]],
+    target_company: Optional[str],
+    target_role: Optional[str],
+    experience_level: str,
+) -> dict[str, Any]:
+    """Deterministic structured 95/100 model answer outline when Gemini is unavailable."""
+    projects = (resume_context or {}).get("project_names") or []
+    skills = (resume_context or {}).get("skills") or []
+    anchor_proj = projects[0] if projects else "your flagship project"
+    skill_line = ", ".join(skills[:3]) if skills else (topic or "core engineering principles")
+    role_label = target_role or "Software Engineer"
+    co_label = target_company or "a product engineering team"
+
+    if round_type in ("behavioral", "hr"):
+        model_answer = (
+            f"Situation: While building {anchor_proj} as a {experience_level.replace('_', ' ')} candidate for {role_label} at {co_label}, "
+            f"we faced a high-priority challenge around {topic or 'team delivery and reliability'}.\n"
+            f"Task: My responsibility was to align stakeholders, isolate the root cause, and deliver a reliable fix within our timeline.\n"
+            f"Action: Applying {skill_line}, I broke the work into verifiable milestones, communicated trade-offs transparently, and added automated checks to prevent regressions.\n"
+            f"Result: The solution shipped on schedule, improved reliability/latency measurably, and became a reusable team standard."
+        )
+        structure_tip = "Use the STAR framework (Situation -> Task -> Action -> Result) and keep ~60% of your answer on concrete 'I' actions and quantified outcomes."
+        takeaways = [
+            "Open with 1-2 crisp sentences of context before diving into your actions.",
+            f"Anchor examples in real work ({anchor_proj}) rather than hypothetical statements.",
+            "Close with a measurable impact metric and a brief reflection on what you learned.",
+        ]
+    elif round_type == "system_design":
+        model_answer = (
+            f"1. Clarify Requirements & Scale: Define functional APIs, read/write QPS, latency targets (<100ms p95), and consistency expectations for {topic or 'the system'}.\n"
+            f"2. High-Level Architecture: Introduce an API gateway, stateless services, partitioned storage, and a caching/queue layer using {skill_line}.\n"
+            f"3. Deep Dive & Trade-offs: Explain partitioning/indexing keys, cache invalidation (cache-aside + TTL), backpressure, and failure recovery.\n"
+            f"4. Observability & Bottlenecks: Call out hot-key mitigation, monitoring alerts, and how your design scales 10x."
+        )
+        structure_tip = "Lead with clarifying questions and scale estimates before drawing boxes, then proactively discuss bottlenecks and trade-offs."
+        takeaways = [
+            "State functional + non-functional requirements upfront before choosing components.",
+            "Justify every database, cache, or queue choice with explicit trade-offs.",
+            "Cover single points of failure, retries/idempotency, and monitoring.",
+        ]
+    else:
+        model_answer = (
+            f"1. Direct Thesis: Answer '{question}' directly in one clear sentence before expanding.\n"
+            f"2. Mechanics & Complexity: Walk through the core algorithm/data flow using {skill_line}, explicitly stating Time and Space Big-O trade-offs.\n"
+            f"3. Concrete Grounding: Connect the concept to {anchor_proj} or a real boundary case (empty input, duplicates, concurrency/failure).\n"
+            f"4. Edge Cases & Verification: Summarize how you would test and verify correctness."
+        )
+        structure_tip = "Start with the headline answer and complexity target, walk through a concrete example, and explicitly verify edge cases."
+        takeaways = [
+            "Give the direct answer in the first 15 seconds, then layer depth.",
+            "Always state Time and Space complexity and compare against the brute-force baseline.",
+            "Proactively mention edge cases (empty inputs, nulls, scale limits) without waiting to be prompted.",
+        ]
+
+    return {
+        "model_answer": model_answer,
+        "key_takeaways": takeaways,
+        "structure_tip": structure_tip,
+        "source": "fallback",
+    }
+
+
+@router.post("/sessions/{session_id}/rewrite-answer")
+async def rewrite_answer_endpoint(
+    session_id: str,
+    payload: RewriteAnswerRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Generate a grounded 95/100 model answer rewrite for a session question."""
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    clean_q = (payload.question or "").strip()
+    if not clean_q:
+        raise HTTPException(400, "Question cannot be empty")
+
+    agent_state = session.agent_state or {}
+    resume_context = agent_state.get("resume_context")
+    experience_level = (
+        agent_state.get("experience_level")
+        or getattr(session, "experience_level", "fresher")
+        or "fresher"
+    )
+
+    if gemini_service.HAS_GEMINI:
+        resume_lines = []
+        if isinstance(resume_context, dict):
+            if resume_context.get("skills"):
+                resume_lines.append(f"Skills: {', '.join(resume_context['skills'][:10])}")
+            if resume_context.get("projects"):
+                resume_lines.append(f"Projects: {' | '.join(resume_context['projects'][:3])}")
+            if resume_context.get("experience"):
+                resume_lines.append(f"Experience: {' | '.join(resume_context['experience'][:2])}")
+        resume_block = "\n".join(resume_lines) if resume_lines else "No resume attached (use clean general engineering examples)."
+
+        prompt = (
+            f"Craft a concise, realistic 95/100 interview answer rewrite for this candidate.\n\n"
+            f"Round Type: {session.round_type}\n"
+            f"Target Company: {session.target_company or 'Top tech company'}\n"
+            f"Target Role: {session.target_role or 'Software Engineer'}\n"
+            f"Experience Level: {experience_level}\n"
+            f"Topic: {payload.topic or session.current_topic or 'General'}\n"
+            f"Difficulty: {payload.difficulty or session.difficulty or 'medium'}\n"
+            f"Candidate Background:\n{resume_block}\n\n"
+            f"Question: {clean_q}\n"
+            f"Candidate's Original Answer: {payload.user_answer or '(none provided)'}\n"
+            f"Prior Feedback: {payload.feedback or '(none)'}\n\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"model_answer": "<clear, natural 95/100 response grounded in candidate background when available>", '
+            '"key_takeaways": ["<takeaway 1>", "<takeaway 2>", "<takeaway 3>"], '
+            '"structure_tip": "<1-2 sentence structural coaching tip>"}'
+        )
+        try:
+            raw = await gemini_service.generate_json_response(
+                prompt,
+                system_instruction="You are an expert interview coach writing model 95/100 answers. Respond with valid JSON only.",
+            )
+            if isinstance(raw, dict) and raw.get("model_answer"):
+                takeaways = raw.get("key_takeaways")
+                return {
+                    "model_answer": str(raw["model_answer"]).strip(),
+                    "key_takeaways": [str(x) for x in takeaways] if isinstance(takeaways, list) else [],
+                    "structure_tip": str(raw.get("structure_tip") or "").strip(),
+                    "source": "gemini",
+                }
+        except Exception as exc:
+            logger.warning("Gemini rewrite-answer failed, using fallback: %s", exc)
+
+    return _fallback_rewrite_answer(
+        question=clean_q,
+        round_type=session.round_type,
+        topic=payload.topic,
+        resume_context=resume_context if isinstance(resume_context, dict) else None,
+        target_company=session.target_company,
+        target_role=session.target_role,
+        experience_level=experience_level,
+    )
+
+
+@router.post("/sessions/{session_id}/retry-question")
+async def retry_question_endpoint(
+    session_id: str,
+    payload: RetryQuestionRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Evaluate a candidate's improved retry answer without mutating completed turn history."""
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    clean_q = (payload.question or "").strip()
+    clean_ans = (payload.new_answer or "").strip()
+    if not clean_q:
+        raise HTTPException(400, "Question cannot be empty")
+    if len(clean_ans) < 3:
+        raise HTTPException(400, "Retry answer is too short")
+
+    prev_score: Optional[float] = payload.previous_score
+    if prev_score is None:
+        report = await _collect_session_report(session)
+        for item in report.get("answers") or []:
+            if item.get("question", "").strip() == clean_q and item.get("score") is not None:
+                prev_score = float(item["score"])
+                break
+    prev_val = round(float(prev_score), 1) if prev_score is not None else 0.0
+
+    agent_state = session.agent_state or {}
+    experience_level = (
+        agent_state.get("experience_level")
+        or getattr(session, "experience_level", "fresher")
+        or "fresher"
+    )
+
+    evaluation: Optional[dict[str, Any]] = None
+    if gemini_service.HAS_GEMINI:
+        try:
+            prompt = build_scoring_prompt(
+                round_type=session.round_type,
+                question=clean_q,
+                answer=clean_ans,
+                target_company=session.target_company,
+                target_role=session.target_role,
+                experience_level=experience_level,
+            )
+            raw = await gemini_service.generate_json_response(
+                prompt,
+                system_instruction="You are an expert interview evaluator. Always respond with valid JSON only.",
+            )
+            if isinstance(raw, dict):
+                raw["score"] = max(0, min(100, int(raw.get("score", 0))))
+                raw["source"] = "gemini"
+                evaluation = raw
+        except Exception as exc:
+            logger.warning("Gemini retry-question scoring failed, using fallback: %s", exc)
+
+    if evaluation is None:
+        evaluation = fallback_score(clean_ans, session.round_type)
+
+    retry_score = round(float(evaluation.get("score", 0)), 1)
+    return {
+        "previous_score": prev_val,
+        "retry_score": retry_score,
+        "score_delta": round(retry_score - prev_val, 1),
+        "feedback": str(evaluation.get("feedback") or ""),
+        "strengths": [str(x) for x in (evaluation.get("strengths") or [])],
+        "improvements": [str(x) for x in (evaluation.get("improvements") or [])],
+        "eval_source": evaluation.get("source", "fallback"),
+    }
+
+
+@router.get("/sessions/{session_id}/export")
+async def export_session_packet(
+    session_id: str,
+    format: Literal["pdf", "md"] = Query(default="md"),
+    current_user: User = Depends(get_current_user),
+):
+    """Export an interview session coaching packet as downloadable Markdown or PDF."""
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    report = await _collect_session_report(session)
+    short_id = str(session.id)[-6:]
+
+    if format == "md":
+        md_content = render_interview_markdown(report)
+        return Response(
+            content=md_content.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="probeai-interview-{short_id}.md"'
+            },
+        )
+
+    pdf_bytes = render_interview_pdf(report)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="probeai-interview-{short_id}.pdf"'
+        },
+    )
 
 
 # ─── WebSocket Endpoint ───────────────────────────────────────────────────────

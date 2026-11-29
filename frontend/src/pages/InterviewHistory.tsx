@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { History, FileText, ArrowRight, CheckCircle2, ArrowUpRight, Loader2 } from 'lucide-react';
+import { History, FileText, ArrowRight, CheckCircle2, ArrowUpRight, Loader2, Download } from 'lucide-react';
+import { toast } from 'sonner';
 import { authFetch } from '@/services/api';
 import { AppShell } from '@/components/layout/AppShell';
 import {
@@ -10,6 +11,9 @@ import {
   TableSkeleton,
   StatusBadge,
 } from '@/components/shared';
+import { AnswerCoachingActions } from '@/components/shared/AnswerCoachingActions';
+import { downloadSessionExport } from '@/lib/interviewCoaching';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -64,6 +68,8 @@ interface ReportDetail {
     feedback: string;
     strengths: string[];
     improvements: string[];
+    topic?: string | null;
+    difficulty?: string | null;
   }>;
 }
 
@@ -96,6 +102,7 @@ export default function InterviewHistory() {
   const [reportLoading, setReportLoading] = useState(false);
   const [selectedSession, setSelectedSession] = useState<AIHistoryItem | null>(null);
   const [reportDetail, setReportDetail] = useState<ReportDetail | null>(null);
+  const [exportingFmt, setExportingFmt] = useState<'pdf' | 'md' | null>(null);
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
@@ -318,14 +325,68 @@ export default function InterviewHistory() {
         <Dialog open={reportOpen} onOpenChange={setReportOpen}>
           <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle className="capitalize">
-                {selectedSession?.target_company ? `${selectedSession.target_company} · ` : ''}
-                {selectedSession?.round_type} Interview Report
-              </DialogTitle>
-              <DialogDescription>
-                {selectedSession?.created_at ? formatDate(selectedSession.created_at) : ''} · Score{' '}
-                {reportDetail?.avg_score ?? selectedSession?.avg_score ?? '—'}/100
-              </DialogDescription>
+              <div className="flex flex-wrap items-start justify-between gap-3 pr-6">
+                <div>
+                  <DialogTitle className="capitalize">
+                    {selectedSession?.target_company ? `${selectedSession.target_company} · ` : ''}
+                    {selectedSession?.round_type?.replace('_', ' ')} Interview Report
+                  </DialogTitle>
+                  <DialogDescription>
+                    {selectedSession?.created_at ? formatDate(selectedSession.created_at) : ''} · Score{' '}
+                    {reportDetail?.avg_score ?? selectedSession?.avg_score ?? '—'}/100
+                  </DialogDescription>
+                </div>
+                {selectedSession && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={exportingFmt !== null}
+                      onClick={async () => {
+                        setExportingFmt('md');
+                        try {
+                          await downloadSessionExport(selectedSession.id, 'md');
+                          toast.success('Exported Markdown packet');
+                        } catch (err: any) {
+                          toast.error(err?.message || 'Markdown export failed.');
+                        } finally {
+                          setExportingFmt(null);
+                        }
+                      }}
+                    >
+                      {exportingFmt === 'md' ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <Download className="size-3" />
+                      )}
+                      Markdown
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={exportingFmt !== null}
+                      onClick={async () => {
+                        setExportingFmt('pdf');
+                        try {
+                          await downloadSessionExport(selectedSession.id, 'pdf');
+                          toast.success('Exported PDF packet');
+                        } catch (err: any) {
+                          toast.error(err?.message || 'PDF export failed.');
+                        } finally {
+                          setExportingFmt(null);
+                        }
+                      }}
+                    >
+                      {exportingFmt === 'pdf' ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <FileText className="size-3" />
+                      )}
+                      Export PDF
+                    </Button>
+                  </div>
+                )}
+              </div>
             </DialogHeader>
 
             {reportLoading ? (
@@ -352,7 +413,13 @@ export default function InterviewHistory() {
 
                 <div className="space-y-3">
                   {reportDetail.answers.map((ans, idx) => (
-                    <div key={idx} className="rounded-lg border border-border p-3.5 space-y-2 text-xs">
+                    <div
+                      key={idx}
+                      className={cn(
+                        'rounded-lg border p-3.5 space-y-2 text-xs',
+                        ans.score < 75 ? 'border-warning/40' : 'border-border',
+                      )}
+                    >
                       <div className="flex items-start justify-between gap-3">
                         <p className="font-medium text-foreground text-sm">
                           Q{idx + 1}: {ans.question}
@@ -378,6 +445,16 @@ export default function InterviewHistory() {
                           ))}
                         </div>
                       )}
+                      <AnswerCoachingActions
+                        sessionId={reportDetail.session_id}
+                        roundType={selectedSession?.round_type}
+                        question={ans.question}
+                        userAnswer={ans.answer}
+                        score={ans.score}
+                        feedback={ans.feedback}
+                        topic={ans.topic}
+                        difficulty={ans.difficulty}
+                      />
                     </div>
                   ))}
                 </div>
