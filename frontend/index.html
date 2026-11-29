@@ -1,12 +1,48 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>IntelliCode AI — Smart Career Prep</title>
-    <meta name="description" content="IntelliCode AI — AI-powered interview preparation, resume optimization, coding challenges, and personalized career roadmaps." />
-    <meta name="theme-color" content="#6c63ff" />
+    <title>ProbeAI — AI Interview &amp; Career Prep</title>
+    <meta
+      name="description"
+      content="ProbeAI — Adaptive AI interview practice, resume analysis, job matching, coding prep, and personalized career roadmaps."
+    />
+    <meta name="theme-color" content="#090D16" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#1C3F60" media="(prefers-color-scheme: light)" />
+
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="ProbeAI — AI Interview &amp; Career Prep" />
+    <meta
+      property="og:description"
+      content="Adaptive AI interview practice, ATS resume analysis, company prep, and personalized career roadmaps."
+    />
+    <meta property="og:image" content="/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ProbeAI — AI Interview &amp; Career Prep" />
+    <meta
+      name="twitter:description"
+      content="Adaptive AI interview practice, ATS resume analysis, company prep, and personalized career roadmaps."
+    />
+    <meta name="twitter:image" content="/og-image.png" />
+
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('probeai-theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+          var root = document.documentElement;
+          root.classList.remove('light', 'dark');
+          root.classList.add(theme);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

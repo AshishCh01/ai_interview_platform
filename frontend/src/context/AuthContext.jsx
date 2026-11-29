@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import { getAccessToken, clearTokens, setTokens, authFetch, logout as apiLogout } from '../services/api';
 
+/** @type {import('react').Context<{ user: any; login: (a: string, r: string, u: any) => void; logout: () => Promise<void>; loading: boolean } | null>} */
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {

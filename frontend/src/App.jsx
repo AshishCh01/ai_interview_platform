@@ -1,8 +1,13 @@
 import { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { Toaster } from '@/components/ui/sonner';
+import { PageSkeleton } from '@/components/shared';
 import ProtectedRoute from './components/ProtectedRoute';
 
+const Landing = lazy(() => import('./pages/Landing'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -16,12 +21,12 @@ const ResumeAnalysis = lazy(() => import('./pages/ResumeAnalysis'));
 const ConfidenceAnalysis = lazy(() => import('./pages/ConfidenceAnalysis'));
 const Roadmap = lazy(() => import('./pages/Roadmap'));
 const JobMatching = lazy(() => import('./pages/JobMatching'));
+const StyleGuide = lazy(() => import('./pages/StyleGuide'));
 
 function PageLoader() {
   return (
-    <div className="flex flex-col items-center justify-center h-screen gap-3 text-gray-500">
-      <div className="w-6 h-6 border-2 border-purple-500/30 border-t-purple-500 rounded-full loader-spin" />
-      <span>Loading…</span>
+    <div className="min-h-screen bg-background text-foreground">
+      <PageSkeleton />
     </div>
   );
 }
@@ -33,14 +38,15 @@ function AppRoutes() {
   return (
     <Suspense fallback={<PageLoader />}>
       <Routes>
-        <Route path="/" element={user ? <Navigate to="/dashboard" /> : <Login />} />
+        <Route path="/" element={<Landing />} />
+        <Route path="/login" element={user ? <Navigate to="/dashboard" /> : <Login />} />
         <Route path="/register" element={user ? <Navigate to="/dashboard" /> : <Register />} />
+        <Route path="/style-guide" element={<StyleGuide />} />
         <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/ai-interview" element={<ProtectedRoute><InterviewLobby /></ProtectedRoute>} />
         <Route path="/company-prep" element={<ProtectedRoute><CompanySelection /></ProtectedRoute>} />
         <Route path="/ai-interview/:roundType" element={<ProtectedRoute><AIInterviewRoom /></ProtectedRoute>} />
         <Route path="/coding" element={<ProtectedRoute><CodingProblems /></ProtectedRoute>} />
-
         <Route path="/emotion" element={<ProtectedRoute><EmotionDetection /></ProtectedRoute>} />
         <Route path="/confidence" element={<ProtectedRoute><ConfidenceAnalysis /></ProtectedRoute>} />
         <Route path="/resume" element={<ProtectedRoute><ResumeUpload /></ProtectedRoute>} />
@@ -56,9 +62,14 @@ function AppRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
+      <ThemeProvider>
+        <TooltipProvider delayDuration={200}>
+          <AuthProvider>
+            <AppRoutes />
+            <Toaster position="bottom-right" />
+          </AuthProvider>
+        </TooltipProvider>
+      </ThemeProvider>
     </BrowserRouter>
   );
 }
