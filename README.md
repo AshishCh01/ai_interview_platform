@@ -1,123 +1,216 @@
 # ProbeAI
 
-> A full-stack agentic AI interview preparation platform built with FastAPI, LangGraph, React, shadcn/ui, MongoDB, and Google Gemini.
+ProbeAI is a full-stack, AI-assisted interview preparation platform for candidates, students, and working software engineers. It combines adaptive interview practice, resume analysis and optimization, coding preparation, behavioral story management, personalized study roadmaps, job matching, and live interview delivery analysis in a single workspace.
+
+The platform is designed to turn fragmented preparation activities into a connected workflow: a candidate uploads a resume, receives job-specific feedback, practices in coding or interview rooms, tracks weak areas over time, and builds a multi-round hiring packet.
 
 ---
 
-## What It Does
+## Key Features
 
-- **Agentic AI Mock Interviews** with explicit LangGraph state transitions (`easy` / `medium` / `hard` adaptation, hints, topic switching, resume-aware topic plans, WebSocket token streaming + REST fallback, voice input/TTS, and trajectory summary reports).
-- **Resume Upload, Analysis & Optimization** with PDF parsing, ATS scoring, company-specific optimization (`FAANG`, `Classic ATS`, `Minimal`, `Executive`), HTML template preview, resume-grounded interview questions, and PDF export.
-- **Coding Prep & Workspace** with curated company-tagged DSA problems, hints, optimal complexity analysis, DSA roadmap, company tracks, bookmarks, and a lazy-loaded Monaco scratchpad *(in-browser execution/judging not enabled; external judge links provided)*.
-- **Personalized Preparation Roadmaps** built from coding, resume, and interview analytics with MongoDB persistence, daily task checkboxes, milestone checkpoints, and topic resources.
-- **AI Job Matching Engine** for ranked company compatibility, hiring probability factor breakdown, skill gap analysis, INR compensation estimates, multi-company comparison, and saved targets.
-- **Delivery Practice Tools**:
-  - **Emotion Lab**: Client-side webcam facial expression tracking (lazy-loaded `face-api.js`) with explicit camera permission handling.
-  - **Speech Confidence**: Browser speech recognition with live WPM pacing trends, filler word highlighting, pause monitoring, and delivery summary.
+### Agentic AI Interviews
 
----
+- Adaptive LangGraph interview sessions with `easy`, `medium`, and `hard` difficulty progression
+- Specialized evaluation for behavioral, HR, DSA, technical, system-design, and resume-grill rounds
+- Resume-aware and job-description-aware question planning
+- Candidate memory that carries weak topics across sessions
+- REST, streaming WebSocket, and Gemini Live voice transports
+- Hint, topic-switch, pause, retry, and answer-rewrite actions
+- Timed and fixed-question interview modes
+- Per-turn scoring, feedback, strengths, improvements, and difficulty/action history
 
-## Tech Stack
+### Full Onsite Loop Simulator
 
-**Backend**
-- Python 3.13+
-- FastAPI + WebSockets (`uvicorn`)
-- LangGraph (`StateGraph` adaptive interview agent in `backend/ai/`)
-- MongoDB + Beanie ODM (`pymongo.AsyncMongoClient`)
-- JWT authentication (with MongoDB-backed refresh token revocation) + Google OAuth
-- Google Gemini (`google-genai`) with rule-based fallback
-- ReportLab / xhtml2pdf for resume PDF generation
+- Two built-in preset loops:
+  - SWE: DSA -> System Design -> Behavioral
+  - Campus/Intern: Technical -> Behavioral -> HR
+- Ordered `LoopSession` round orchestration
+- Per-round scores and completion status
+- Deterministic hiring verdicts: Strong Hire, Hire, Lean Hire, and Lean No Hire
+- Competency breakdown across problem solving, architecture, behavioral communication, and role/company fit
+- Optional Gemini-generated committee summary with deterministic fallback
+- Markdown and PDF Hiring Committee Packet exports
 
-**Frontend**
-- React 19 + TypeScript + Vite 8
-- Tailwind CSS v4 + **shadcn/ui** (Radix primitives, accessible ARIA/keyboard patterns, light/dark themes)
-- **Geist Variable** (`@fontsource-variable/geist`) + **Lucide React** icons
-- **Recharts** (via shadcn `chart`) for radar, bar, and area analytics
-- Lazy-loaded **Monaco Editor** (`@monaco-editor/react`) & client-side **face-api.js**
-- Browser Web Speech API (STT + TTS) & command palette (`Ctrl+K`)
+### Resume Preparation
 
----
+- PDF and DOCX upload and text extraction
+- Structured resume section parsing
+- ATS, technical, project, communication, readability, experience, and confidence scoring
+- Missing sections, weak areas, keyword analysis, and improvement roadmap
+- Resume-grounded interview questions
+- Target-company and target-role resume optimization
+- FAANG, classic ATS, minimal, and executive optimization templates
+- Optimized HTML previews and PDF downloads
 
-## Local Setup & Run
+### Coding Workspace
 
-### Prerequisites
-- Python 3.11+ (tested with Python 3.13)
-- Node.js 18+
-- MongoDB (Atlas or local MongoDB)
-- Google Gemini API key (optional — rule-based fallbacks work without a key)
+- Curated, company-tagged DSA problem catalog
+- Problem hints, approaches, constraints, and complexity information
+- Browser execution for Python, JavaScript, and TypeScript
+- Monaco editor with per-language drafts and personal notes
+- Draft and solved-state persistence
+- Coding submissions with passed cases, runtime, language, and status
+- AI code review with deterministic fallback
+- SM-2-style review scheduling and due-review queue
+- C++ and Java remain scratchpad-only in the browser; external judge links are provided
 
-### 1. Backend Setup
-From the project root (`ai_interview_platform/`):
+### Roadmaps and Job Matching
 
-```powershell
-python -m venv backend/venv
-backend\venv\Scripts\activate      # Windows
-# source backend/venv/bin/activate # macOS/Linux
-pip install -r backend/requirements.txt
-```
+- Personalized preparation roadmaps generated from coding, resume, and interview data
+- Persisted roadmap phases, milestones, tasks, resources, and completion state
+- Company-specific focus profiles
+- Readiness, profile coverage, and weakness analysis
+- Ranked company compatibility based on resume, interview, and coding data
+- Hiring probability, skill gaps, salary estimates, saved companies, and company comparisons
 
-Create `backend/.env`:
+### Behavioral and Delivery Practice
 
-```env
-MONGODB_URI=your_mongodb_uri
-SECRET_KEY=your_super_secret_key
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=30
-REFRESH_TOKEN_EXPIRE_DAYS=7
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-3.5-flash-lite
-GOOGLE_CLIENT_ID=your-google-client-id
-GOOGLE_CLIENT_SECRET=your-google-client-secret
-GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback
-FRONTEND_URL=http://localhost:5173
-```
+- Persistent STAR behavioral story vault
+- Competency tags and full-text story search
+- Browser camera facial-presence analysis through `face-api.js`
+- Browser speech recognition with live WPM, filler words, pauses, and delivery scores
+- Delivery metrics attached to interview answers
+- Content-versus-delivery summary in completed interview reports
 
-### 2. Frontend Setup
+### Gemini Live Voice
 
-```powershell
-cd frontend
-npm install
-cd ..
-```
-
-### 3. Run Locally (Two Terminals)
-
-**Terminal 1 — Backend (from project root):**
-```powershell
-backend\venv\Scripts\activate
-uvicorn backend.app:app --reload
-```
-API docs: `http://localhost:8000/docs`
-
-**Terminal 2 — Frontend:**
-```powershell
-cd frontend
-npm run dev
-```
-App URL: `http://localhost:5173`
-
-*(Demo login seeded automatically on startup: `demo@intellicode.ai` / `demo1234`.)*
+- Authenticated FastAPI WebSocket relay
+- Server-side Gemini API key handling
+- 16 kHz PCM16 microphone streaming
+- 24 kHz PCM24 interviewer playback
+- Live input/output transcription
+- Barge-in interruption handling
+- Mute and fallback controls
+- Automatic fallback to standard interview WebSocket, REST, typed text, or browser speech
 
 ---
 
-## Agentic Architecture (`backend/ai/`)
+## Technology Stack
 
-The AI interviewer runs as a stateful LangGraph `StateGraph` rather than a prompt-only loop:
+| Area | Technology | Responsibility |
+|---|---|---|
+| Frontend framework | React 19 | Component-based user interface |
+| Language | TypeScript and JSX | Typed and standard React modules |
+| Routing | React Router 7 | Protected application routes and navigation |
+| Build tool | Vite 8 | Development server and production bundling |
+| Styling | Tailwind CSS 4 | Application layout and theme styling |
+| UI primitives | Radix UI, shadcn/ui patterns | Accessible dialogs, tabs, menus, inputs, and controls |
+| Charts | Recharts | Interview, roadmap, and analytics visualization |
+| Editor | Monaco Editor | Coding workspace and DSA scratchpad |
+| Icons and motion | Lucide React, Framer Motion | Interface iconography and interaction animation |
+| Backend framework | FastAPI | REST and WebSocket API |
+| Server | Uvicorn | ASGI application hosting |
+| Data validation | Pydantic and Pydantic Settings | Request validation and environment-backed settings |
+| Database | MongoDB | Application document persistence |
+| ODM | Beanie | Document models and MongoDB queries |
+| Database driver | PyMongo AsyncMongoClient | MongoDB connections and async operations |
+| Agent framework | LangGraph | Adaptive interview state graph and checkpointing |
+| AI provider | Google Gemini through `google-genai` | Question generation, answer critique, resume analysis, and Live voice |
+| Authentication | python-jose JWT | Access and refresh token creation and validation |
+| Password hashing | bcrypt | Secure email/password credential storage |
+| OAuth | Google OAuth 2.0 | Google account login |
+| Resume parsing | pypdf, python-docx | PDF and DOCX text extraction |
+| Document generation | Jinja2, xhtml2pdf, ReportLab | Resume, coaching, and hiring packet output |
+| Browser code execution | Web Workers, Pyodide | Python, JavaScript, and TypeScript sandbox execution |
+| Browser AI-assisted delivery | face-api.js | Webcam facial-expression detection |
+| Browser speech | Web Speech API | Standard speech recognition and text-to-speech |
+| Live audio playback | Web Audio API | Queued playback of Gemini Live PCM24 audio |
+| Testing | pytest, unittest | Backend unit, integration, and architecture validation |
 
-```text
-START ─▶ evaluate_answer ─▶ decide ─┬─▶ ask_harder         ─▶ END
-                                    ├─▶ ask_easier_or_hint ─▶ END
-                                    ├─▶ ask_same           ─▶ END
-                                    ├─▶ switch_topic       ─▶ END
-                                    └─▶ finish             ─▶ END
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    User[Candidate] --> Browser[React SPA]
+
+    Browser -->|REST JSON| API[FastAPI Application]
+    Browser -->|Standard WebSocket| WS[/ai-interview WebSocket/]
+    Browser -->|Live Audio WebSocket| LiveWS[/Live Voice WebSocket/]
+    Browser -->|Browser Speech| Speech[Web Speech API]
+    Browser -->|Browser Camera| Camera[face-api.js]
+    Browser -->|Monaco and Workers| Sandbox[JS / TS / Pyodide Sandbox]
+
+    API --> Auth[JWT and Google OAuth]
+    API --> Routers[Domain Routers]
+    API --> Services[Resume / Roadmap / Job / Export Services]
+    Routers --> LangGraph[LangGraph Interview Agent]
+
+    LangGraph --> Critics[Round-Specific Critics]
+    LangGraph --> Checkpointer[MongoDB Checkpoint Saver]
+    LangGraph --> Memory[Candidate Memory]
+
+    Services --> Mongo[(MongoDB and Beanie)]
+    Routers --> Mongo
+    Auth --> Mongo
+    Checkpointer --> Mongo
+
+    API --> Gemini[Google Gemini]
+    LiveWS --> GeminiLive[Gemini Live API]
+    Gemini --> GeminiFallback[Deterministic Fallback Logic]
+
+    API --> Files[User Resume and Generated PDF Storage]
 ```
 
-- `backend/ai/state.py` — `InterviewState` (`TypedDict`), difficulty normalization (`easy`/`medium`/`hard`), topic plans, and JSON round-trip helpers (`serialize_state`, `deserialize_state`).
-- `backend/ai/prompts.py` — Company DNA profiles, role contexts, topic pools, action-aware prompt builders, and rule-based fallbacks.
-- `backend/ai/resume_context.py` — Compact resume summary extractor and resume-weighted topic planner.
-- `backend/ai/nodes.py` & `backend/ai/graph.py` — `evaluate_answer` (Gemini JSON + fallback), deterministic pure-Python `decide` policy, streaming-enabled question generation, and compiled `StateGraph`.
-- `backend/ai/service.py` — Shared `start_interview()`, `next_turn()`, and `end_interview()` entry points called identically by REST and WebSocket routes.
-- `backend/ai/metrics.py` — Per-turn latency, TTFT, score, difficulty, and action telemetry logger (JSONL + CSV).
+### Frontend
+
+The frontend is a React 19 single-page application. Route components are lazy-loaded and protected by `ProtectedRoute` and `AuthContext`.
+
+Important areas include:
+
+- Interview lobby and round selection
+- Company-specific interview setup
+- Adaptive interview room
+- DSA and system-design workspace integrations
+- Resume upload and analysis
+- Coding workspace
+- Roadmaps and job matching
+- STAR story vault
+- Interview history and reports
+- Emotion and speech delivery tools
+
+Most authenticated API calls use `authFetch`, which attaches the access token and attempts one refresh-token request after a 401 response. Access and refresh tokens are stored in browser local storage.
+
+### Backend
+
+FastAPI owns the application HTTP and WebSocket surface. Domain routers are grouped by authentication, users, practice interviews, agentic interviews, coding, resumes, roadmaps, job matching, and stories.
+
+The backend contains:
+
+- Beanie document models
+- Pydantic request schemas
+- JWT and Google OAuth helpers
+- LangGraph state and checkpoint services
+- Specialized interview critics
+- Gemini question, scoring, and Live voice integrations
+- Resume extraction and PDF generation
+- Coding review and SM-2 scheduling
+- Roadmap and job-matching engines
+- Markdown and PDF export utilities
+
+### Database and Storage
+
+MongoDB is the primary structured data store. Beanie maps Python document classes to named collections. MongoDB ObjectIds are stored as document IDs, while ownership is represented by `user_id` string fields in user-owned collections.
+
+Uploaded and generated files are stored on the server filesystem. The database stores their metadata and, for resumes, the file path.
+
+### Authentication Flow
+
+1. A user registers or logs in with email/password or Google OAuth.
+2. The backend creates access and refresh JWTs.
+3. The frontend stores the token pair and includes the access token in protected requests.
+4. On a 401 response, the frontend attempts refresh-token renewal once.
+5. Logout revokes the refresh token and removes browser token state.
+6. REST and WebSocket routes verify ownership against the authenticated user.
+
+### External Communication
+
+- REST calls communicate over JSON HTTP.
+- Standard interview and Live interview sessions use separate WebSocket endpoints.
+- Gemini is invoked for AI text and structured JSON operations.
+- Gemini Live receives server-proxied PCM audio and returns transcripts and PCM24 audio.
+- Browser-only features use the camera and microphone permissions of the user's browser.
 
 ---
 
@@ -126,76 +219,409 @@ START ─▶ evaluate_answer ─▶ decide ─┬─▶ ask_harder         ─�
 ```text
 ai_interview_platform/
 ├── backend/
-│   ├── ai/                      # LangGraph agentic interview package + pytest suite
-│   ├── auth/                    # JWT handlers, MongoDB token revocation, Google OAuth
-│   ├── core/                    # Config (.env), MongoDB/Beanie setup, Gemini client + streaming
-│   ├── data/                    # Static coding problems & interview question bank
-│   ├── models/                  # Beanie ODM documents & Pydantic schemas
-│   ├── routers/                 # FastAPI REST & WebSocket route handlers
-│   ├── services/                # Resume, roadmap, job matching, PDF & compatibility wrappers
-│   ├── templates/resume/        # Jinja2 HTML resume templates
-│   ├── app.py                   # FastAPI entrypoint (uvicorn backend.app:app)
-│   └── requirements.txt         # Pinned Python dependencies
+│   ├── ai/
+│   │   ├── graph.py                 # Compiled LangGraph interview state graph
+│   │   ├── state.py                 # Serializable interview state
+│   │   ├── nodes.py                 # Question, critic, decision, and command nodes
+│   │   ├── critics.py               # Round-specialized evaluator implementations
+│   │   ├── checkpointer.py          # MongoDB-backed LangGraph checkpoint saver
+│   │   ├── service.py               # Shared start/respond/finalize interview entry points
+│   │   ├── live_voice.py            # Gemini Live SDK bridge
+│   │   ├── resume_context.py        # Resume and candidate-memory context
+│   │   └── tests/                   # Backend AI and transport test suites
+│   ├── auth/
+│   │   ├── jwt_handler.py           # JWT generation and revocation
+│   │   ├── dependencies.py          # FastAPI authenticated-user dependency
+│   │   └── oauth_google.py          # Google OAuth exchange helpers
+│   ├── core/
+│   │   ├── config.py                # Settings and environment loading
+│   │   ├── database.py              # MongoDB and Beanie initialization
+│   │   └── gemini_service.py        # Gemini text, JSON, and streaming client
+│   ├── data/
+│   │   ├── coding_problems.py       # Coding problem catalog
+│   │   └── question_bank.py         # Practice interview question bank
+│   ├── models/
+│   │   ├── documents.py             # Beanie MongoDB documents
+│   │   └── schemas.py               # Pydantic API models
+│   ├── routers/                     # REST and WebSocket domain routes
+│   ├── services/                    # Resume, roadmap, job, and export engines
+│   ├── templates/resume/            # Resume HTML templates
+│   ├── app.py                       # FastAPI application entry point
+│   └── requirements.txt             # Pinned backend dependencies
 ├── frontend/
-│   ├── public/                  # ProbeAI logos, favicons, manifest & OG preview image
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── auth/            # Split auth layout & Google OAuth button
-│   │   │   ├── layout/          # AppShell (sidebar, header, theme toggle, Ctrl+K palette)
-│   │   │   ├── shared/          # PageHeader, MetricCard, StatusBadge, Empty/Error/Skeletons
-│   │   │   └── ui/              # shadcn/ui primitives + Recharts ChartContainer
-│   │   ├── config/              # Brand constants & navigation structure
-│   │   ├── context/             # AuthContext & ThemeContext
-│   │   ├── pages/               # Landing, Dashboard, AIInterviewRoom, Resume*, JobMatching, Roadmap, CodingProblems, Emotion/Confidence
-│   │   └── services/api.js      # Auth fetch + error extractor + WebSocket helpers
-│   └── package.json
-├── scripts/                     # Brand asset generator, migration & E2E scripts
-├── tests/                       # Repository architecture tests
+│   ├── public/                      # Brand assets and social preview
+│   └── src/
+│       ├── components/              # Layout, interview, shared, and UI components
+│       ├── context/                 # Authentication and theme providers
+│       ├── hooks/                   # Speech, camera, and Gemini Live hooks
+│       ├── lib/
+│       │   └── sandbox/             # Browser code-execution workers
+│       ├── pages/                   # Route-level application screens
+│       ├── services/api.js          # API, auth, refresh, and WebSocket utilities
+│       └── App.jsx                  # Route registration
+├── scripts/                         # Asset generation and E2E utilities
+├── tests/                           # Repository architecture tests
+├── docs/                            # Technical roadmap and generated metrics
 └── README.md
 ```
 
 ---
 
-## Main API Endpoints
+## Primary Application Workflows
 
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/auth/register` | Register a new user |
-| POST | `/auth/login` | Login and receive JWT tokens |
-| POST | `/auth/refresh` | Refresh access token |
-| POST | `/auth/logout` | Revoke refresh token (persisted in MongoDB) |
-| POST | `/ai-interview/start` | Start an agentic AI interview session |
-| POST | `/ai-interview/respond` | Submit an answer (REST fallback / agent turn) |
-| POST | `/ai-interview/end` | Finalize interview & return trajectory summary |
-| WS | `/ws/ai-interview/{session_id}` | Streaming interview WebSocket (first-message JWT auth) |
-| POST | `/resume/upload` | Upload a PDF resume |
-| POST | `/resume/{id}/analyze` | Analyze a resume with AI |
-| POST | `/resume/{id}/optimize` | Generate optimized resume content |
-| GET | `/resume/{id}/optimization/{opt_id}/pdf` | Download optimized resume PDF |
-| GET | `/roadmap/latest` | Load the user's latest persisted roadmap & live readiness |
-| GET | `/roadmap/generate` | Generate & persist a personalized study roadmap |
-| PATCH | `/roadmap/{id}/tasks` | Toggle completion state for a daily roadmap task |
-| POST | `/job-match/generate` | Generate company fit, skill gap & salary match report |
+### 1. Adaptive Interview
+
+```mermaid
+flowchart TD
+    A[Candidate selects round, company, role, level, resume, and JD] --> B[POST /ai-interview/start]
+    B --> C[Create AIInterviewSession]
+    C --> D[Create LangGraph state and topic plan]
+    D --> E[Generate opening question]
+    E --> F[Persist AIInterviewMessage]
+    F --> G[Send question through REST or WebSocket]
+    G --> H[Candidate submits answer or Live transcript]
+    H --> I[Round-specific critic evaluates answer]
+    I --> J[LangGraph decide node adjusts difficulty or topic]
+    J --> K{Budget or timed limit reached?}
+    K -->|No| L[Generate next question]
+    L --> G
+    K -->|Yes| M[Finalize session and aggregate report]
+    M --> N[Update CandidateMemory]
+```
+
+The graph supports interrupt/resume behavior for hints, pauses, topic skips, and answer turns. MongoDB stores LangGraph checkpoints and separately stores user-visible session and message documents.
+
+### 2. Resume Analysis and Optimization
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant F as React Frontend
+    participant B as FastAPI
+    participant FS as Local File Storage
+    participant M as MongoDB
+    participant G as Gemini
+
+    U->>F: Upload PDF or DOCX
+    F->>B: POST /resume/upload with multipart data
+    B->>FS: Store user-specific resume file
+    B->>M: Persist Resume metadata
+    U->>F: Analyze resume
+    F->>B: POST /resume/{id}/analyze
+    B->>FS: Read resume text
+    B->>G: Structured analysis request
+    G-->>B: Extracted sections and scores
+    B->>M: Persist ResumeAnalysis
+    B-->>F: Analysis response
+```
+
+Optimization requests use the parsed resume and target role/company to generate revised content. Optimized HTML and PDF files are generated through Jinja2 and PDF libraries.
+
+### 3. Onsite Loop
+
+```mermaid
+flowchart LR
+    L[POST /loops/start] --> R0[Start Round 0]
+    R0 --> C0[Complete Round 0]
+    C0 --> N1[POST /loops/{id}/next-round]
+    N1 --> R1[Start Round 1]
+    R1 --> C1[Complete final or intermediate round]
+    C1 --> N2[Advance or complete loop]
+    N2 --> P[Compute competency scores and verdict]
+    P --> H[Persist hiring_packet]
+    H --> E[Markdown or PDF export]
+```
+
+Each onsite-loop round remains a normal `AIInterviewSession`. The `LoopSession` document records round order, status, linked session IDs, and the final hiring packet.
+
+### 4. Coding Workspace
+
+```mermaid
+flowchart TD
+    A[Open DSA problem] --> B[Load problem and test metadata]
+    B --> C[Edit Monaco draft]
+    C --> D{Language}
+    D -->|Python| E[Pyodide Web Worker]
+    D -->|JavaScript| F[JS Web Worker]
+    D -->|TypeScript| G[TS Web Worker]
+    E --> H[Compare test outputs]
+    F --> H
+    G --> H
+    H --> I[Save submission result]
+    I --> J[Update solved or review state]
+    J --> K[Optional Gemini code review]
+```
+
+C++ and Java can be edited as scratchpad languages, but browser execution and verified submission are limited to Python, JavaScript, and TypeScript.
 
 ---
 
-## Running Tests & Checks
+## Backend Architecture and API Reference
 
-```powershell
-# Agent, graph, resume-context, REST & WebSocket tests
-backend\venv\Scripts\python.exe -m pytest backend/ai/tests -v
+### Module Responsibilities
 
-# Repository structure & import integrity tests
-backend\venv\Scripts\python.exe -m unittest tests/test_architecture.py
+| Module | Responsibility |
+|---|---|
+| `backend/app.py` | Application lifespan, CORS, router registration, health endpoints |
+| `backend/routers/auth_router.py` | Registration, login, refresh, logout, Google OAuth |
+| `backend/routers/user_router.py` | Authenticated current-user lookup |
+| `backend/routers/interview_router.py` | Practice question bank, sessions, answers, and analytics |
+| `backend/routers/ai_interview_router.py` | Agentic sessions, loops, Live voice, exports, history, memory |
+| `backend/routers/coding_router.py` | Problems, submissions, drafts, bookmarks, review schedule |
+| `backend/routers/resume_router.py` | Resume files, parsing, analysis, optimization, and exports |
+| `backend/routers/roadmap_router.py` | Roadmap generation and task completion |
+| `backend/routers/job_matching_router.py` | Job matching reports and saved companies |
+| `backend/routers/stories_router.py` | STAR story CRUD |
+| `backend/services/` | Domain-specific scoring, parsing, generation, and export logic |
+| `backend/ai/` | Agent graph, state, critics, memory, metrics, checkpoints, and Live voice |
 
-# Frontend TypeScript check & production build
-cd frontend
-npx tsc --noEmit
-npm run build
+### Representative API Reference
+
+Authentication is required for most resource endpoints unless explicitly marked public.
+
+| Method | Endpoint | Purpose | Authentication |
+|---|---|---|---|
+| GET | `/health` | Health status | Public |
+| POST | `/auth/register` | Create an account | Public |
+| POST | `/auth/login` | Issue access and refresh tokens | Public |
+| POST | `/auth/refresh` | Issue a new access token | Refresh token body |
+| POST | `/auth/logout` | Revoke a refresh token | Refresh token body |
+| GET | `/auth/google/status` | Report OAuth configuration availability | Public |
+| GET | `/auth/google` | Start Google OAuth redirect | Public |
+| GET | `/auth/google/callback` | Complete Google OAuth | Public callback |
+| GET | `/users/me` | Get current user | Bearer |
+| POST | `/ai-interview/start` | Start an agentic interview | Bearer |
+| POST | `/ai-interview/respond` | Submit answer or command | Bearer |
+| POST | `/ai-interview/command` | Hint, skip topic, or pause | Bearer |
+| GET | `/ai-interview/history` | List completed AI interviews | Bearer |
+| GET | `/ai-interview/loops` | List onsite loops | Bearer |
+| POST | `/ai-interview/loops/start` | Start a preset or custom loop | Bearer |
+| POST | `/ai-interview/loops/{loop_id}/next-round` | Advance or complete a loop | Bearer |
+| GET | `/ai-interview/loops/{loop_id}/export` | Download hiring packet | Bearer |
+| GET | `/ai-interview/capabilities` | Report Gemini Live availability | Bearer |
+| WS | `/ws/ai-interview/{session_id}` | Standard streaming interview | First-message JWT |
+| WS | `/ws/ai-interview/{session_id}/live` | Gemini Live bidirectional voice relay | First-message JWT |
+| POST | `/resume/upload` | Upload a resume | Bearer |
+| POST | `/resume/{id}/analyze` | Analyze uploaded resume | Bearer |
+| POST | `/resume/{id}/optimize` | Generate optimized resume content | Bearer |
+| GET | `/resume/{id}/optimization/{opt_id}/pdf` | Download optimized PDF | Bearer |
+| GET | `/coding/problems` | List coding problems | Bearer |
+| POST | `/coding/problems/{id}/submit` | Persist coding submission | Bearer |
+| PUT | `/coding/problems/{id}/draft` | Save draft and notes | Bearer |
+| POST | `/coding/problems/{id}/review` | Request AI code review | Bearer |
+| GET | `/roadmap/latest` | Load latest roadmap | Bearer |
+| GET | `/roadmap/generate` | Generate and persist roadmap | Bearer |
+| PATCH | `/roadmap/{id}/tasks` | Toggle roadmap task | Bearer |
+| POST | `/job-match/generate` | Generate job-match report | Bearer |
+| GET | `/stories` | List behavioral stories | Bearer |
+| POST | `/stories` | Create behavioral story | Bearer |
+
+FastAPI provides automatic OpenAPI and interactive API documentation for the running application.
+
+### Validation and Error Handling
+
+- Pydantic validates request bodies and constrained values.
+- FastAPI returns structured 400, 401, 403, 404, 409, 422, and 503 errors where applicable.
+- Session and loop endpoints verify that resources belong to the authenticated user.
+- Gemini operations use try/fallback paths where implemented.
+- WebSocket routes send JSON error events for authentication, ownership, quota, and Live-connection failures.
+- Standard mode remains available when Gemini is unavailable or Live voice fails.
+
+---
+
+## Database Design
+
+MongoDB is the persistence database. Beanie's `Document` classes provide typed collection models.
+
+```mermaid
+erDiagram
+    USER ||--o{ INTERVIEW_SESSION : creates
+    USER ||--o{ AI_INTERVIEW_SESSION : starts
+    AI_INTERVIEW_SESSION ||--o{ AI_INTERVIEW_MESSAGE : contains
+    AI_INTERVIEW_SESSION ||--o| LOOP_SESSION : belongs-to
+    USER ||--o{ LOOP_SESSION : owns
+    USER ||--o{ RESUME : uploads
+    RESUME ||--o{ RESUME_ANALYSIS : analyzed-by
+    RESUME ||--o{ RESUME_INTERVIEW_QUESTION : produces
+    RESUME ||--o{ RESUME_OPTIMIZATION : generates
+    USER ||--o{ CODING_SUBMISSION : submits
+    USER ||--o{ CODING_DRAFT : maintains
+    USER ||--o{ CODING_REVIEW_SCHEDULE : schedules
+    USER ||--o{ ROADMAP_PLAN : owns
+    USER ||--o{ JOB_MATCH_REPORT : generates
+    USER ||--o{ SAVED_COMPANY : saves
+    USER ||--o{ BEHAVIORAL_STORY : writes
+    USER ||--o{ CANDIDATE_MEMORY : develops
 ```
+
+### Main Collections
+
+| Collection | Important Data |
+|---|---|
+| `users` | Email, name, avatar, hashed password, Google ID, active state |
+| `questions` | Practice question text, category, difficulty, keywords, hints |
+| `interview_sessions` | Category, difficulty, status, score, question count |
+| `session_answers` | Practice session answer, score, feedback, timing |
+| `ai_interview_sessions` | Round type, topic, difficulty, agent state, timing, resume/JD context |
+| `ai_interview_messages` | Transcript role, content, score, feedback, delivery metrics |
+| `loop_sessions` | Round order/status, linked sessions, hiring packet |
+| `resumes` | Original filename, server path, size, version |
+| `resume_analyses` | Parsed sections and ATS/technical/readability scores |
+| `resume_interview_questions` | Resume-grounded questions and source details |
+| `resume_optimizations` | Optimized content, modifications, keywords, PDF path |
+| `coding_submissions` | Problem, language, code, status, passed cases, runtime |
+| `coding_drafts` | Per-problem and per-language code, notes |
+| `coding_review_schedules` | SM-2 ease, repetitions, interval, next review |
+| `candidate_memories` | Topic mastery, recurring weaknesses, strong areas |
+| `roadmap_plans` | Complete plan JSON and completed task IDs |
+| `job_match_reports` | Match report JSON and aggregate scores |
+| `saved_companies` | Saved company, role, fit score |
+| `behavioral_stories` | Situation, task, action, result, impact, competency |
+| `revoked_tokens` | Revoked refresh tokens and expiry metadata |
+| `ai_graph_checkpoints` | LangGraph checkpoint state |
+| `ai_graph_writes` | LangGraph pending checkpoint writes |
+
+Indexes include unique email and Google IDs, user-owned lookups, session ownership, coding review uniqueness, candidate-memory uniqueness, and TTL token expiry.
+
+Relationship fields are mostly explicit string IDs rather than MongoDB foreign-key constraints. Ownership checks are enforced in application routes.
+
+---
+
+## AI and Agent Architecture
+
+### LangGraph Interview State
+
+The interview graph is a cyclic `StateGraph` with:
+
+- Opening question generation
+- Interrupt-based waiting
+- Round-specific critic routing
+- Deterministic decision policy
+- Difficulty increases and decreases
+- Topic switching
+- Hint, pause, skip, and finish actions
+
+The graph uses a MongoDB-native checkpoint saver when MongoDB is initialized and an in-memory saver as a fallback. Session state also persists in `AIInterviewSession.agent_state`.
+
+### Critic Routing
+
+| Round Type | Critic |
+|---|---|
+| Behavioral / HR | STAR structure, ownership, and missing STAR dimensions |
+| System Design | Architecture pillars, scale, API, data, caching, and failure modes |
+| DSA / Technical / Resume Grill | Complexity, edge cases, trade-offs, and technical depth |
+
+Gemini JSON responses are validated and parsed where available. Each critic has deterministic fallback logic.
+
+### Gemini Integration
+
+Gemini is used for:
+
+- Interview questions
+- Answer evaluation
+- Resume section extraction and scoring
+- Resume optimization
+- Resume interview questions
+- Code review
+- Job matching enrichment
+- Roadmap personalization
+- Hiring committee summary enrichment
+- Bidirectional Live voice
+
+Where a deterministic fallback exists, the application continues functioning without a Gemini response. AI-generated output is not treated as an unconditional authorization or hiring decision: hiring verdict thresholds are computed deterministically from round scores.
+
+### Gemini Live Voice
+
+The frontend proxies audio through FastAPI rather than exposing the Gemini API key to the browser.
+
+- Input is PCM16 mono at 16 kHz.
+- Gemini returns base64 PCM24 mono audio.
+- Input and output transcriptions are enabled.
+- Server events relay interviewer/candidate transcripts, audio, interruptions, status, and errors.
+- Finalized Live transcripts are passed through `_process_answer_turn()`, which runs the existing LangGraph critic and persists the candidate answer.
+
+---
+
+## Security and Reliability
+
+Implemented safeguards include:
+
+- bcrypt password hashing
+- JWT access and refresh token types
+- MongoDB-backed refresh-token revocation
+- Bearer authentication for protected REST routes
+- First-message JWT authentication for interview WebSockets
+- Session, resume, roadmap, story, and loop ownership checks
+- Pydantic request validation and field constraints
+- Unique MongoDB user and Google identifiers
+- TTL expiry for revoked refresh tokens
+- Gemini credentials kept server-side
+- Graceful Gemini and Live voice fallback behavior
+- Distributed MongoDB session locking support with in-memory lock fallback
+- Browser workers for isolated JavaScript and TypeScript execution
+
+The repository does not establish additional security guarantees beyond what is implemented. Refresh-token and access-token values are held in browser local storage, and the Google OAuth callback carries tokens in redirect query parameters. These are relevant security considerations for production hardening.
+
+The application startup seeds a demo user for convenience. The demo account behavior should be disabled or controlled explicitly in production environments.
+
+---
+
+## Deployment Architecture
+
+No Docker, Compose, Render, Vercel, Netlify, Fly, or CI workflow configuration is present in the repository.
+
+The source does contain environment-aware backend and frontend defaults:
+
+- The frontend uses `VITE_API_URL` when configured.
+- Development mode falls back to a local backend origin.
+- Production frontend code has a hosted API-origin fallback.
+- The backend uses `FRONTEND_URL` for CORS and Google OAuth redirect construction.
+- MongoDB is configured through the backend environment.
+- Gemini and Google OAuth are optional external integrations.
+
+These values indicate intended deployment to separately hosted frontend and backend services, but the repository does not include a complete deployment manifest or prove that a specific public deployment is active.
+
+Production considerations include:
+
+- A durable MongoDB deployment
+- HTTPS origins for frontend and backend
+- CORS configuration limited to approved origins
+- Persistent resume and generated-PDF storage
+- Secret management
+- Gemini API quota and model availability
+- Multiple-worker-safe session locking
+- Persistent logging and metrics storage
+
+---
+
+## Current Limitations and Future Improvements
+
+Implemented features should not be confused with the remaining roadmap items.
+
+Meaningful unimplemented or optional improvements include:
+
+- External multi-language judging for C++ and Java
+- Ephemeral Gemini Live client credentials rather than a persistent backend-owned Live session
+- Vector database or embedding retrieval for candidate memory
+- Community or shareable anonymized interview replay
+- Hosted CI/CD and deployment manifests
+- Redis deployment for distributed locks in environments that do not have suitable MongoDB locking
+- Production-grade metrics and tracing backend beyond file logs and OpenTelemetry spans
+
+The project does not currently implement server-side Judge0/Piston infrastructure, embedding/vector search, or a public sharing/community system.
+
+---
+
+## Screenshots and Brand Assets
+
+The repository contains the ProbeAI logo and social preview assets:
+
+![ProbeAI social preview](frontend/public/og-image.png)
+
+No application screenshots or verified public demo URL are included in the repository.
 
 ---
 
 ## License
 
-MIT License
+No license file is present in the repository. The project should not be considered under a verified open-source license until repository ownership adds one.
