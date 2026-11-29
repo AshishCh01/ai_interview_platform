@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Building2, ArrowRight } from 'lucide-react';
+import { Search, Building2, ArrowRight, Clock, ListChecks } from 'lucide-react';
 import { authFetch } from '@/services/api';
+import { cn } from '@/lib/utils';
 import { AppShell } from '@/components/layout/AppShell';
 import {
   PageHeader,
@@ -84,7 +85,9 @@ export default function CompanySelection() {
   const [selectedCompany, setSelectedCompany] = useState<CompanyItem | null>(null);
   const [role, setRole] = useState('');
   const [roundType, setRoundType] = useState('');
+  const [mode, setMode] = useState<'questions' | 'timed'>('questions');
   const [numQ, setNumQ] = useState<number[]>([5]);
+  const [durationMins, setDurationMins] = useState<number>(30);
   const navigate = useNavigate();
 
   const loadCompanies = useCallback(async () => {
@@ -124,17 +127,31 @@ export default function CompanySelection() {
 
   const startInterview = () => {
     if (!selectedCompany || !role || !roundType) return;
-    const lower = roundType.toLowerCase();
+    const lower = roundType.trim().toLowerCase();
     const mappedRound =
       lower === 'hr'
         ? 'hr'
-        : lower === 'system design' || lower === 'technical' || lower === 'aptitude'
-          ? 'technical'
-          : 'behavioral';
+        : lower === 'system design' || lower === 'system_design'
+          ? 'system_design'
+          : lower === 'dsa' || lower === 'coding'
+            ? 'dsa'
+            : lower === 'technical' || lower === 'aptitude'
+              ? 'technical'
+              : 'behavioral';
 
-    navigate(
-      `/ai-interview/${mappedRound}?company=${encodeURIComponent(selectedCompany.name)}&role=${encodeURIComponent(role)}&difficulty=${encodeURIComponent(selectedCompany.difficulty)}&questions=${numQ[0]}`,
-    );
+    const params = new URLSearchParams({
+      company: selectedCompany.name,
+      role,
+      difficulty: selectedCompany.difficulty,
+      mode,
+    });
+    if (mode === 'timed') {
+      params.set('duration', String(durationMins));
+    } else {
+      params.set('questions', String(numQ[0]));
+    }
+
+    navigate(`/ai-interview/${mappedRound}?${params.toString()}`);
   };
 
   return (
@@ -282,12 +299,94 @@ export default function CompanySelection() {
                     </Select>
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <Label>Number of Questions</Label>
-                      <span className="font-mono tabular-nums text-muted-foreground">{numQ[0]}</span>
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Session Mode</Label>
+                      <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setMode('questions')}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer',
+                            mode === 'questions'
+                              ? 'bg-background text-foreground shadow-xs'
+                              : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <ListChecks className="size-3" />
+                          Questions
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMode('timed')}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer',
+                            mode === 'timed'
+                              ? 'bg-background text-foreground shadow-xs'
+                              : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <Clock className="size-3" />
+                          Timed
+                        </button>
+                      </div>
                     </div>
-                    <Slider value={numQ} onValueChange={setNumQ} min={3} max={10} step={1} />
+
+                    {mode === 'questions' ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { count: 3, label: '3Q' },
+                              { count: 5, label: '5Q' },
+                              { count: 10, label: '10Q' },
+                              { count: 15, label: '15Q' },
+                            ].map((p) => (
+                              <button
+                                key={p.count}
+                                type="button"
+                                onClick={() => setNumQ([p.count])}
+                                className={cn(
+                                  'px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer',
+                                  numQ[0] === p.count
+                                    ? 'border-primary bg-primary/10 text-primary'
+                                    : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                                )}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="font-mono tabular-nums text-foreground font-medium">
+                            {numQ[0]} {numQ[0] === 1 ? 'question' : 'questions'}
+                          </span>
+                        </div>
+                        <Slider value={numQ} onValueChange={setNumQ} min={1} max={20} step={1} />
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          {[15, 30, 45].map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setDurationMins(mins)}
+                              className={cn(
+                                'px-3 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer',
+                                durationMins === mins
+                                  ? 'border-primary bg-primary/10 text-primary'
+                                  : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {mins} min
+                            </button>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Time-boxed {durationMins}-minute mock round; wraps up when timer expires.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </div>
 

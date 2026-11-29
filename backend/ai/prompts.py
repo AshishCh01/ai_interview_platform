@@ -157,6 +157,17 @@ TOPIC_POOLS: dict[str, dict[str, list[str]]] = {
     "hr": {
         "default": ["career background", "company motivation", "team collaboration", "strengths and growth areas", "handling feedback", "long-term goals"],
     },
+    "dsa": {
+        "Google": ["graph traversal & shortest paths", "dynamic programming", "tries & string algorithms", "trees & segment trees", "sliding window & two pointers", "heaps & greedy optimization"],
+        "Amazon": ["arrays & hash maps", "trees & BFS/DFS", "dynamic programming", "heaps & top-k problems", "graph topological sort", "sliding window"],
+        "default": ["arrays & hashing", "two pointers & sliding window", "trees & binary search", "graphs & BFS/DFS", "dynamic programming", "heaps & stacks"],
+    },
+    "system_design": {
+        "Google": ["petabyte-scale storage", "global load balancing", "distributed caching", "search indexing pipeline", "consensus & coordination", "rate limiting"],
+        "Amazon": ["high-throughput e-commerce checkout", "event-driven order queues", "DynamoDB partitioning", "flash-sale inventory locking", "notification fanout"],
+        "Netflix": ["global video streaming CDN", "adaptive bitrate delivery", "chaos resilience & circuit breakers", "multi-region active-active", "telemetry & observability"],
+        "default": ["URL shortener & base62", "distributed rate limiter", "notification & message queue", "caching & eviction strategy", "database sharding & replication", "real-time chat architecture"],
+    },
 }
 
 # ─── Fallback Questions (company-specific) ───────────────────────────────────
@@ -244,6 +255,20 @@ COMPANY_FALLBACKS: dict[str, dict[str, list[str]]] = {
             "Why are you interested in this role and company?",
             "Where do you see yourself in 5 years?",
             "What are your greatest technical strengths and areas of improvement?",
+        ],
+        "dsa": [
+            "Given an array of integers and a target, how would you find two elements summing to target in O(n) time, and what edge cases exist?",
+            "How would you detect a cycle in a directed vs. an undirected graph? Compare BFS/DFS and Union-Find trade-offs.",
+            "Explain how you would design an LRU Cache with O(1) get and put operations.",
+            "Walk through solving Longest Increasing Subsequence in O(n log n) time compared to O(n^2) DP.",
+            "Given a stream of numbers, how would you maintain the running median efficiently?",
+        ],
+        "system_design": [
+            "Design a distributed URL shortener (like bit.ly) handling 100M daily redirects — cover API, schema, hashing, and caching.",
+            "Design a distributed rate limiter supporting per-user and per-IP quotas across multiple API gateway instances.",
+            "Design a real-time notification system supporting push, email, and SMS with retries and dead-letter queues.",
+            "Design a scalable news feed / timeline service for millions of users with fan-out on write vs. fan-out on read trade-offs.",
+            "How would you design a distributed key-value store? Discuss partitioning, consistent hashing, and replication.",
         ],
     },
 }
@@ -488,6 +513,8 @@ def fallback_score(answer: str, round_type: str) -> dict[str, Any]:
     score = 30 + min(len(words) // 5, 30)
     kws = {
         "technical": ["algorithm", "system", "design", "database", "api", "scalable", "complexity"],
+        "dsa": ["complexity", "time", "space", "o(n)", "o(log n)", "hash", "tree", "graph", "dp", "edge case"],
+        "system_design": ["cache", "shard", "partition", "queue", "load balancer", "latency", "throughput", "consistency", "replication"],
         "behavioral": ["situation", "action", "result", "led", "improved", "learned", "challenge"],
         "hr": ["team", "growth", "goal", "passionate", "experience", "skills", "motivated"],
     }

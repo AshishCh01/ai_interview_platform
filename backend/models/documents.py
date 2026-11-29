@@ -81,6 +81,19 @@ class CodingSubmission(Document):
         name = "coding_submissions"
         indexes = ["user_id", "problem_id"]
 
+class CodingDraft(Document):
+    user_id: str
+    problem_id: int
+    language: str = "python"
+    code: str = ""
+    codes: dict[str, str] = Field(default_factory=dict)
+    notes: str = ""
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+    class Settings:
+        name = "coding_drafts"
+        indexes = ["user_id", "problem_id"]
+
 class AIInterviewSession(Document):
     user_id: str
     round_type: str
@@ -89,6 +102,9 @@ class AIInterviewSession(Document):
     target_role: Optional[str] = None
     difficulty: Optional[str] = None
     max_questions: int = 5
+    mode: str = "questions"
+    duration_mins: Optional[int] = None
+    deadline_ts: Optional[float] = None
     current_topic: Optional[str] = None
     difficulty_history: List[str] = Field(default_factory=list)
     agent_state: Optional[dict[str, Any]] = None
@@ -274,7 +290,7 @@ class RevokedToken(Document):
 
 
 __beanie_models__ = [
-    User, Question, InterviewSession, SessionAnswer, CodingSubmission,
+    User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft,
     AIInterviewSession, AIInterviewMessage, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
     JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,

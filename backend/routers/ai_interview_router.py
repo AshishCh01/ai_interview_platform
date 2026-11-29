@@ -3,8 +3,9 @@
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Literal, Optional
 from weakref import WeakValueDictionary
 
 from beanie import PydanticObjectId
@@ -42,7 +43,9 @@ class StartRequest(BaseModel):
     target_company: Optional[str] = None
     target_role: Optional[str] = None
     difficulty: Optional[str] = None
-    max_questions: int = Field(default=5, ge=1, le=15)
+    max_questions: int = Field(default=5, ge=1, le=20)
+    mode: Literal["questions", "timed"] = "questions"
+    duration_mins: Optional[int] = Field(default=None, ge=5, le=90)
 
 
 class RespondRequest(BaseModel):
@@ -72,6 +75,9 @@ def _reconstruct_state_from_session(
         difficulty=session.difficulty,
         company_difficulty=profile.get("difficulty") if profile else None,
         max_questions=getattr(session, "max_questions", 5) or 5,
+        mode=getattr(session, "mode", "questions") or "questions",
+        duration_mins=getattr(session, "duration_mins", None),
+        deadline_ts=getattr(session, "deadline_ts", None),
     )
     state["question_num"] = max(1, session.total_questions or 1)
     state["current_question"] = last_question
@@ -242,6 +248,9 @@ async def start_interview(
     if payload.round_type not in VALID_ROUND_TYPES:
         raise HTTPException(400, f"round_type must be one of {', '.join(VALID_ROUND_TYPES)}")
 
+    eff_duration = (payload.duration_mins or 30) if payload.mode == "timed" else None
+    deadline_ts = (time.time() + eff_duration * 60) if (payload.mode == "timed" and eff_duration) else None
+
     session = AIInterviewSession(
         user_id=str(current_user.id),
         round_type=payload.round_type,
@@ -250,6 +259,9 @@ async def start_interview(
         target_role=payload.target_role,
         difficulty=payload.difficulty,
         max_questions=payload.max_questions,
+        mode=payload.mode,
+        duration_mins=eff_duration,
+        deadline_ts=deadline_ts,
     )
     await session.insert()
 
@@ -260,6 +272,9 @@ async def start_interview(
         target_role=payload.target_role,
         difficulty=payload.difficulty,
         max_questions=payload.max_questions,
+        mode=payload.mode,
+        duration_mins=eff_duration,
+        deadline_ts=deadline_ts,
         user_id=str(current_user.id),
         transport="rest",
     )
@@ -294,6 +309,9 @@ async def start_interview(
         "streak": res["streak"],
         "has_resume": res["has_resume"],
         "max_questions": payload.max_questions,
+        "mode": payload.mode,
+        "duration_mins": eff_duration,
+        "deadline_ts": deadline_ts,
     }
 
 
@@ -405,6 +423,9 @@ async def _build_session_snapshot(session: AIInterviewSession) -> dict[str, Any]
         "target_role": session.target_role,
         "question_number": agent_state.get("question_num", session.total_questions or 1),
         "max_questions": agent_state.get("max_questions", getattr(session, "max_questions", 5)),
+        "mode": agent_state.get("mode", getattr(session, "mode", "questions") or "questions"),
+        "duration_mins": agent_state.get("duration_mins", getattr(session, "duration_mins", None)),
+        "deadline_ts": agent_state.get("deadline_ts", getattr(session, "deadline_ts", None)),
         "current_question": agent_state.get("current_question", last_question),
         "topic": agent_state.get("topic", session.current_topic or ""),
         "difficulty": agent_state.get("difficulty", session.difficulty or "medium"),
@@ -607,7 +628,7 @@ async def get_analytics(
         AIInterviewSession.status == "completed",
     ).sort(-AIInterviewSession.created_at).to_list()
 
-    by_type = {"hr": [], "technical": [], "behavioral": []}
+    by_type = {"hr": [], "technical": [], "behavioral": [], "dsa": [], "system_design": []}
     for s in sessions:
         if s.avg_score is not None:
             by_type.setdefault(s.round_type, []).append(s.avg_score)

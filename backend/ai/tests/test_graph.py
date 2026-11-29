@@ -314,3 +314,46 @@ def test_beanie_session_model_accepts_agent_state_fields():
     )
     assert msg.topic == "graph traversal"
     assert msg.action == "ask_harder"
+
+
+def test_timed_mode_decide_wraps_up_when_deadline_reached(monkeypatch):
+    import time as _time
+    from backend.ai.state import deserialize_state
+
+    # Legacy serialized state without mode/deadline_ts still deserializes cleanly
+    legacy = deserialize_state({"question_num": 2, "max_questions": 5, "difficulty": "medium"})
+    assert legacy["mode"] == "questions"
+    assert legacy["deadline_ts"] is None
+
+    # Active timed session before deadline continues even past small max_questions
+    future_state = create_initial_state(
+        session_id="timed-1",
+        round_type="system_design",
+        topic_pool=["rate limiter", "sharding"],
+        max_questions=2,
+        mode="timed",
+        duration_mins=15,
+        deadline_ts=_time.time() + 600,
+    )
+    future_state["question_num"] = 3
+    future_state["last_score"] = 75
+    out_continue = asyncio.run(decide(future_state))
+    assert out_continue["should_end"] is False
+    assert out_continue["action"] != "finish"
+
+    # Expired timed session wraps up cleanly
+    expired_state = create_initial_state(
+        session_id="timed-2",
+        round_type="dsa",
+        topic_pool=["graphs", "dp"],
+        max_questions=20,
+        mode="timed",
+        duration_mins=15,
+        deadline_ts=_time.time() - 1,
+    )
+    expired_state["question_num"] = 2
+    expired_state["last_score"] = 80
+    out_end = asyncio.run(decide(expired_state))
+    assert out_end["should_end"] is True
+    assert out_end["action"] == "finish"
+    assert "15 min" in out_end["action_reason"]

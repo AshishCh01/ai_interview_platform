@@ -9,7 +9,10 @@ import {
   Lightbulb,
   Loader2,
   History,
+  Sparkles,
+  AlertCircle,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { authFetch, extractApiError } from '@/services/api';
 import { AppShell } from '@/components/layout/AppShell';
 import {
@@ -24,6 +27,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Progress } from '@/components/ui/progress';
 import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
 const CATEGORIES = [
@@ -56,12 +60,29 @@ interface PracticeSession {
   category: string;
   difficulty: string;
   num_questions: number;
+  requested_questions?: number;
+  bank_available?: number;
+  ai_generated_count?: number;
+  truncated?: boolean;
   questions: PracticeQuestion[];
+}
+
+interface AvailabilityInfo {
+  category: string;
+  difficulty: string;
+  available: number;
+  total_bank: number;
+  ai_topup_supported?: boolean;
+  by_category?: Record<string, number>;
+  by_difficulty?: Record<string, number>;
 }
 
 interface AnswerFeedback {
   ai_score: number;
   ai_feedback: string;
+  strengths?: string[];
+  missing_concepts?: string[];
+  eval_source?: 'gemini' | 'fallback' | string;
   question?: { text: string; sample_answer?: string | null };
 }
 
@@ -83,6 +104,9 @@ export default function PracticeInterview() {
   const [cat, setCat] = useState('all');
   const [diff, setDiff] = useState('all');
   const [numQ, setNumQ] = useState<number[]>([5]);
+  const [allowAiTopup, setAllowAiTopup] = useState(true);
+  const [availability, setAvailability] = useState<AvailabilityInfo | null>(null);
+  const [availLoading, setAvailLoading] = useState(false);
   const [session, setSession] = useState<PracticeSession | null>(null);
   const [qIdx, setQIdx] = useState(0);
   const [answer, setAnswer] = useState('');
@@ -97,6 +121,39 @@ export default function PracticeInterview() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(Date.now());
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (phase !== 'setup') return;
+    let cancelled = false;
+    setAvailLoading(true);
+    authFetch(
+      `/interview/availability?category=${encodeURIComponent(cat)}&difficulty=${encodeURIComponent(diff)}`,
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AvailabilityInfo | null) => {
+        if (!cancelled && data) {
+          setAvailability(data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAvailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, cat, diff]);
+
+  const effectiveMaxQ =
+    !allowAiTopup && availability && availability.available > 0
+      ? Math.min(20, availability.available)
+      : 20;
+
+  useEffect(() => {
+    if (numQ[0] > effectiveMaxQ) {
+      setNumQ([effectiveMaxQ]);
+    }
+  }, [effectiveMaxQ, numQ]);
 
   useEffect(() => {
     if (phase !== 'interview') return;
@@ -120,13 +177,27 @@ export default function PracticeInterview() {
     try {
       const res = await authFetch('/interview/sessions', {
         method: 'POST',
-        body: JSON.stringify({ category: cat, difficulty: diff, num_questions: numQ[0] }),
+        body: JSON.stringify({
+          category: cat,
+          difficulty: diff,
+          num_questions: numQ[0],
+          allow_ai_topup: allowAiTopup,
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
         throw new Error(extractApiError(err, `Failed to start session (${res.status})`));
       }
       const data: PracticeSession = await res.json();
+      if (data.ai_generated_count && data.ai_generated_count > 0) {
+        toast.success(
+          `Loaded ${data.bank_available ?? 0} bank + ${data.ai_generated_count} AI-generated questions.`,
+        );
+      } else if (data.truncated) {
+        toast.info(
+          `Started with ${data.num_questions} available questions (requested ${data.requested_questions ?? numQ[0]}).`,
+        );
+      }
       setSession(data);
       setPhase('interview');
       setQIdx(0);
@@ -293,22 +364,80 @@ export default function PracticeInterview() {
 
               <Card className="shadow-none">
                 <CardHeader className="pb-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <CardTitle className="text-sm font-medium">Questions</CardTitle>
-                      <CardDescription className="text-xs">3 to 10 questions</CardDescription>
+                      <CardDescription className="text-xs">
+                        {availLoading
+                          ? 'Checking bank availability…'
+                          : availability
+                            ? `${availability.available} matching in bank (max ${effectiveMaxQ})`
+                            : '1 to 20 questions'}
+                      </CardDescription>
                     </div>
                     <span className="text-lg font-semibold font-mono tabular-nums">{numQ[0]}</span>
                   </div>
                 </CardHeader>
-                <CardContent className="space-y-2">
-                  <Slider value={numQ} onValueChange={setNumQ} min={3} max={10} step={1} />
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[3, 5, 10, 15].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={!allowAiTopup && availability !== null && preset > effectiveMaxQ}
+                        onClick={() => setNumQ([Math.min(preset, effectiveMaxQ)])}
+                        className={cn(
+                          'px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
+                          numQ[0] === preset
+                            ? 'border-primary bg-primary/10 text-primary'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {preset}Q
+                      </button>
+                    ))}
+                  </div>
+                  <Slider
+                    value={numQ}
+                    onValueChange={setNumQ}
+                    min={1}
+                    max={effectiveMaxQ}
+                    step={1}
+                    aria-label="Number of practice questions"
+                  />
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                    <div className="text-[11px] text-muted-foreground">
+                      <span className="font-medium text-foreground">AI Top-Up</span> when bank is short
+                    </div>
+                    <Switch
+                      checked={allowAiTopup}
+                      onCheckedChange={setAllowAiTopup}
+                      aria-label="Allow AI top-up for missing questions"
+                    />
+                  </div>
+                  {availability && availability.available < numQ[0] && (
+                    <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+                      <AlertCircle className="size-3.5 text-warning shrink-0 mt-0.5" />
+                      <span>
+                        Only <strong>{availability.available}</strong> matching{' '}
+                        {availability.available === 1 ? 'question' : 'questions'} in bank.{' '}
+                        {allowAiTopup && availability.ai_topup_supported
+                          ? `AI will generate ${numQ[0] - availability.available} more on start.`
+                          : allowAiTopup
+                            ? 'AI top-up will fill the gap if Gemini is configured; otherwise the session will use available questions.'
+                            : 'Turn on AI Top-Up or lower the count.'}
+                      </span>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </div>
 
             <div className="flex justify-end">
-              <Button onClick={startSession} disabled={starting}>
+              <Button
+                onClick={startSession}
+                disabled={starting || (availability !== null && availability.available === 0 && !allowAiTopup)}
+              >
                 {starting && <Loader2 className="size-4 animate-spin" />}
                 {starting ? 'Preparing session…' : 'Start Practice Session'}
               </Button>
@@ -414,14 +543,51 @@ export default function PracticeInterview() {
 
             {feedback && (
               <Card className="shadow-none">
-                <CardHeader className="pb-2 flex flex-row items-center justify-between">
-                  <CardTitle className="text-sm font-medium">Evaluation</CardTitle>
+                <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="text-sm font-medium">Evaluation</CardTitle>
+                    {feedback.eval_source && (
+                      <StatusBadge tone="neutral">
+                        <Sparkles className="size-3" />
+                        {feedback.eval_source === 'gemini' ? 'Gemini AI' : 'Fallback Rubric'}
+                      </StatusBadge>
+                    )}
+                  </div>
                   <StatusBadge tone={scoreTone(feedback.ai_score)} className="font-mono tabular-nums">
                     {feedback.ai_score}/100
                   </StatusBadge>
                 </CardHeader>
                 <CardContent className="space-y-3 text-sm">
                   <p className="text-muted-foreground leading-relaxed">{feedback.ai_feedback}</p>
+                  {((feedback.strengths && feedback.strengths.length > 0) ||
+                    (feedback.missing_concepts && feedback.missing_concepts.length > 0)) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      {feedback.strengths && feedback.strengths.length > 0 && (
+                        <div className="rounded-md border border-border bg-muted/25 p-3 space-y-1.5 text-xs">
+                          <p className="font-medium text-success">Strengths Covered</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {feedback.strengths.map((s, idx) => (
+                              <StatusBadge key={idx} tone="success">
+                                {s}
+                              </StatusBadge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {feedback.missing_concepts && feedback.missing_concepts.length > 0 && (
+                        <div className="rounded-md border border-border bg-muted/25 p-3 space-y-1.5 text-xs">
+                          <p className="font-medium text-warning">Missing Concepts</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {feedback.missing_concepts.map((m, idx) => (
+                              <StatusBadge key={idx} tone="warning">
+                                {m}
+                              </StatusBadge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {feedback.question?.sample_answer && (
                     <div className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1">
                       <p className="font-medium text-foreground">Reference Answer</p>
