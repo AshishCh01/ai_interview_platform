@@ -250,7 +250,7 @@ def test_decide_is_pure_python_without_llm_calls(monkeypatch):
     state["good_streak"] = 1
     state["last_score"] = 85
 
-    out = decide(state)
+    out = asyncio.run(decide(state))
     assert out["action"] == "ask_harder"
     assert out["difficulty"] == "medium"
 

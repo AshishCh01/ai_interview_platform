@@ -15,7 +15,7 @@ from backend.models import User
 from backend.routers.user_router import router as user_router
 from backend.routers.interview_router import router as interview_router
 from backend.routers.coding_router import router as coding_router
-from backend.routers.ai_interview_router import router as ai_interview_router
+from backend.routers.ai_interview_router import router as ai_interview_router, ws_router as ai_interview_ws_router
 from backend.routers.resume_router import router as resume_router
 from backend.routers.roadmap_router import router as roadmap_router
 from backend.routers.job_matching_router import router as job_matching_router
@@ -75,6 +75,7 @@ app.include_router(user_router)
 app.include_router(interview_router)
 app.include_router(coding_router)
 app.include_router(ai_interview_router)
+app.include_router(ai_interview_ws_router)
 app.include_router(resume_router)
 app.include_router(roadmap_router)
 app.include_router(job_matching_router)
