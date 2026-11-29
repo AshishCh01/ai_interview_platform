@@ -14,6 +14,8 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const InterviewLobby = lazy(() => import('./pages/InterviewLobby'));
 const CompanySelection = lazy(() => import('./pages/CompanySelection'));
 const AIInterviewRoom = lazy(() => import('./pages/AIInterviewRoom'));
+const PracticeInterview = lazy(() => import('./pages/PracticeInterview'));
+const InterviewHistory = lazy(() => import('./pages/InterviewHistory'));
 const CodingProblems = lazy(() => import('./pages/CodingProblems'));
 const EmotionDetection = lazy(() => import('./pages/EmotionDetection'));
 const ResumeUpload = lazy(() => import('./pages/ResumeUpload'));
@@ -46,6 +48,8 @@ function AppRoutes() {
         <Route path="/ai-interview" element={<ProtectedRoute><InterviewLobby /></ProtectedRoute>} />
         <Route path="/company-prep" element={<ProtectedRoute><CompanySelection /></ProtectedRoute>} />
         <Route path="/ai-interview/:roundType" element={<ProtectedRoute><AIInterviewRoom /></ProtectedRoute>} />
+        <Route path="/practice-interview" element={<ProtectedRoute><PracticeInterview /></ProtectedRoute>} />
+        <Route path="/interview-history" element={<ProtectedRoute><InterviewHistory /></ProtectedRoute>} />
         <Route path="/coding" element={<ProtectedRoute><CodingProblems /></ProtectedRoute>} />
         <Route path="/emotion" element={<ProtectedRoute><EmotionDetection /></ProtectedRoute>} />
         <Route path="/confidence" element={<ProtectedRoute><ConfidenceAnalysis /></ProtectedRoute>} />
