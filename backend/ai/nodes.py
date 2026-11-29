@@ -52,13 +52,23 @@ async def _generate_next_question(
     next_q_num = int(state.get("question_num") or 1) + 1
     history = list(state.get("history") or [])
     resume_context = state.get("resume_context")
+    job_description = state.get("job_description")
+    experience_level = state.get("experience_level", "fresher")
 
     question_text = ""
     source = "fallback"
     ttft_ms: Optional[float] = None
 
     if gemini_service.HAS_GEMINI:
-        system = build_system_prompt(company, role, round_type, difficulty, resume_context)
+        system = build_system_prompt(
+            company,
+            role,
+            round_type,
+            difficulty,
+            resume_context,
+            experience_level=experience_level,
+            job_description=job_description,
+        )
         prompt = build_question_prompt(
             round_type=round_type,
             conversation_history=history,
@@ -148,6 +158,7 @@ async def evaluate_answer(
     answer = state.get("last_answer", "")
     company = state.get("target_company")
     role = state.get("target_role")
+    experience_level = state.get("experience_level", "fresher")
 
     evaluation: dict[str, Any] | None = None
     if gemini_service.HAS_GEMINI:
@@ -158,6 +169,7 @@ async def evaluate_answer(
                 answer=answer,
                 target_company=company,
                 target_role=role,
+                experience_level=experience_level,
             )
             raw = await gemini_service.generate_json_response(
                 prompt,

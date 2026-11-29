@@ -1,4 +1,4 @@
-"""Centralized Google Gemini API integration for IntelliCode AI."""
+"""Centralized Google Gemini API integration for ProbeAI."""
 
 import json
 import logging

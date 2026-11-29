@@ -14,6 +14,7 @@ from backend.ai.prompts import (
     get_topic_pool,
 )
 from backend.ai.resume_context import (
+    build_custom_skills_context,
     build_resume_aware_topics_plan,
     load_user_resume_context,
 )
@@ -21,6 +22,7 @@ from backend.ai.state import (
     InterviewState,
     create_initial_state,
     deserialize_state,
+    normalize_experience_level,
     serialize_state,
 )
 from backend.core import gemini_service
@@ -40,18 +42,38 @@ async def start_interview(
     duration_mins: Optional[int] = None,
     deadline_ts: Optional[float] = None,
     user_id: Optional[str] = None,
+    use_resume: bool = True,
+    resume_id: Optional[str] = None,
+    experience_level: Optional[str] = None,
+    custom_skills: Optional[list[str]] = None,
+    job_description: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
+    resume_source: Optional[str] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> dict[str, Any]:
     """Initialize InterviewState and generate the opening question."""
     t0 = time.perf_counter()
+    norm_exp = normalize_experience_level(experience_level)
     profile = get_company_profile(target_company)
     company_diff = profile.get("difficulty") if profile else None
     pool = get_topic_pool(target_company, round_type)
 
-    if resume_context is None and user_id:
-        resume_context = await load_user_resume_context(user_id)
+    resolved_source = resume_source or "none"
+    if resume_context is None:
+        if use_resume and user_id:
+            if resume_id is not None:
+                resume_context = await load_user_resume_context(user_id, resume_id=resume_id)
+            else:
+                resume_context = await load_user_resume_context(user_id)
+            if resume_context:
+                resolved_source = "resume"
+        if not resume_context and custom_skills:
+            resume_context = build_custom_skills_context(custom_skills)
+            if resume_context:
+                resolved_source = "custom_skills"
+    elif resolved_source == "none":
+        resolved_source = "resume"
 
     if topics_plan is None:
         plan_budget = max(max_questions, 10) if mode == "timed" else max_questions
@@ -62,6 +84,7 @@ async def start_interview(
             role=target_role,
             resume_context=resume_context,
             max_questions=plan_budget,
+            job_description=job_description,
         )
 
     state = create_initial_state(
@@ -76,7 +99,9 @@ async def start_interview(
         mode=mode,
         duration_mins=duration_mins,
         deadline_ts=deadline_ts,
+        experience_level=norm_exp,
         resume_context=resume_context,
+        job_description=job_description,
         topics_plan=topics_plan,
         transport=transport,
     )
@@ -91,6 +116,8 @@ async def start_interview(
                 round_type=round_type,
                 difficulty=state["difficulty"],
                 resume_context=resume_context,
+                experience_level=state["experience_level"],
+                job_description=state.get("job_description"),
             )
             prompt = build_question_prompt(
                 round_type=round_type,
@@ -138,6 +165,9 @@ async def start_interview(
         "action_reason": state["action_reason"],
         "streak": {"good": 0, "weak": 0},
         "has_resume": bool(resume_context),
+        "has_job_description": bool(state.get("job_description")),
+        "resume_source": resolved_source,
+        "experience_level": state["experience_level"],
         "source": source,
         "mode": state["mode"],
         "duration_mins": state.get("duration_mins"),

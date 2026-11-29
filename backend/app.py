@@ -53,8 +53,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="IntelliCode AI API",
-    description="IntelliCode AI — AI-powered career prep platform with interviews, resume optimization, coding challenges & personalized roadmaps. Powered by Gemini AI.",
+    title="ProbeAI API",
+    description="ProbeAI — AI-powered career prep platform with adaptive interviews, resume optimization, coding challenges & personalized roadmaps. Powered by Gemini AI.",
     version="2.0.0",
     lifespan=lifespan,
 )
@@ -91,8 +91,8 @@ app.include_router(job_matching_router)
 @app.get("/", tags=["Health"])
 def root():
     return {
-        "message": "IntelliCode AI API is running 🚀",
-        "platform": "IntelliCode AI — Smart Career Prep",
+        "message": "ProbeAI API is running 🚀",
+        "platform": "ProbeAI — Smart Career Prep",
         "docs": "/docs",
         "redoc": "/redoc",
     }

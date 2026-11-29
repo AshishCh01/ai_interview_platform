@@ -593,3 +593,150 @@ def test_websocket_rejects_concurrent_answer_when_session_locked(monkeypatch):
 
     import asyncio
     asyncio.run(_run_locked_check())
+
+
+def test_resume_grill_gating_and_optional_rounds_without_resume(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        # 1. resume_grill without resume or skills -> 400
+        bad_grill = client.post(
+            "/ai-interview/start",
+            json={"round_type": "resume_grill", "use_resume": True},
+        )
+        assert bad_grill.status_code == 400
+
+        # 2. Other rounds (technical, dsa, hr) still succeed without a resume
+        for rt in ("technical", "dsa", "hr"):
+            ok_res = client.post(
+                "/ai-interview/start",
+                json={
+                    "round_type": rt,
+                    "use_resume": False,
+                    "experience_level": "student_intern",
+                },
+            )
+            assert ok_res.status_code == 200
+            data = ok_res.json()
+            assert data["round_type"] == rt
+            assert data["difficulty"] == "easy"
+            assert data["experience_level"] == "student_intern"
+            assert data["has_resume"] is False
+            assert data["resume_source"] == "none"
+
+        # 3. resume_grill succeeds when custom_skills or analyzed resume context is available
+        async def fake_with_resume(uid, resume_id=None):
+            return {
+                "skills": ["Python", "FastAPI"],
+                "projects": ["ProbeAI: Adaptive interviewer"],
+                "project_names": ["ProbeAI"],
+                "experience": [],
+                "summary": "Student builder",
+            }
+
+        monkeypatch.setattr(ai_service, "load_user_resume_context", fake_with_resume)
+        ok_grill = client.post(
+            "/ai-interview/start",
+            json={
+                "round_type": "resume_grill",
+                "use_resume": True,
+                "resume_id": "res-123",
+                "experience_level": "student_intern",
+            },
+        )
+        assert ok_grill.status_code == 200
+        g_data = ok_grill.json()
+        assert g_data["round_type"] == "resume_grill"
+        assert g_data["has_resume"] is True
+        assert g_data["resume_source"] == "resume"
+        assert "ProbeAI" in g_data["topic"]
+
+        # 4. Target job_description accepted and surfaced in /ai-interview/start
+        jd_res = client.post(
+            "/ai-interview/start",
+            json={
+                "round_type": "technical",
+                "use_resume": False,
+                "job_description": "Seeking Backend Engineer with Python, FastAPI, Redis, and Kubernetes.",
+            },
+        )
+        assert jd_res.status_code == 200
+        assert jd_res.json()["has_job_description"] is True
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_resume_upload_accepts_docx_and_rejects_unsupported(monkeypatch, tmp_path):
+    import io
+    import docx
+    from backend.routers import resume_router
+
+    user = SimpleNamespace(
+        id=PydanticObjectId(),
+        email="docx@test.ai",
+        name="Docx User",
+        avatar_url=None,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+
+    inserted_docs = []
+
+    class FakeResumeDoc:
+        user_id = _FieldExpr("user_id")
+        is_active = _FieldExpr("is_active")
+
+        def __init__(self, **kwargs):
+            self.id = PydanticObjectId()
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+            self.created_at = datetime.now(timezone.utc)
+
+        async def insert(self):
+            inserted_docs.append(self)
+            return self
+
+        @classmethod
+        def find(cls, *filters):
+            class _Q:
+                async def count(self):
+                    return len(inserted_docs)
+            return _Q()
+
+    monkeypatch.setattr(resume_router, "Resume", FakeResumeDoc)
+    monkeypatch.setattr(resume_router, "UPLOAD_DIR", tmp_path)
+
+    doc = docx.Document()
+    doc.add_paragraph("Resume for DOCX test")
+    buf = io.BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        res_ok = client.post(
+            "/resume/upload",
+            files={
+                "file": (
+                    "my_resume.docx",
+                    buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert res_ok.status_code == 201
+        assert res_ok.json()["original_filename"] == "my_resume.docx"
+        assert len(inserted_docs) == 1
+        assert inserted_docs[0].file_path.endswith(".docx")
+
+        res_bad = client.post(
+            "/resume/upload",
+            files={"file": ("notes.txt", b"hello", "text/plain")},
+        )
+        assert res_bad.status_code == 400
+    finally:
+        app.dependency_overrides.clear()

@@ -1,8 +1,13 @@
-"""Resume AI Engine — PDF parsing, AI analysis, feedback & question generation."""
+"""Resume AI Engine — PDF & DOCX parsing, Pydantic-structured extraction, AI analysis, feedback & question generation."""
 
-import re
 import json
+import logging
+from pathlib import Path
 import random
+import re
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 # PDF text extraction
 try:
@@ -11,9 +16,55 @@ try:
 except ImportError:
     HAS_PYPDF = False
 
+# DOCX text extraction
+try:
+    from docx import Document as DocxDocument
+    HAS_DOCX = True
+except ImportError:
+    HAS_DOCX = False
+
+from backend.core import gemini_service
 from backend.core.gemini_service import HAS_GEMINI, generate_json_response
 
-# ─── 1. PDF Text Extraction ──────────────────────────────────────────────────
+logger = logging.getLogger(__name__)
+
+
+# ─── Pydantic Schema for Structured Resume Extraction ─────────────────────────
+
+class ParsedTechnologyItem(BaseModel):
+    name: str
+    category: str = "other"
+
+
+class ParsedExperienceItem(BaseModel):
+    title: str
+    details: list[str] = Field(default_factory=list)
+
+
+class ParsedProjectItem(BaseModel):
+    name: str
+    description: str = ""
+    technologies: list[str] = Field(default_factory=list)
+
+
+class ParsedEducationItem(BaseModel):
+    degree: str = ""
+    institution: str = ""
+    year: str = ""
+
+
+class ParsedResumeSections(BaseModel):
+    summary: str = ""
+    skills: list[str] = Field(default_factory=list)
+    technologies: list[ParsedTechnologyItem] = Field(default_factory=list)
+    experience: list[ParsedExperienceItem] = Field(default_factory=list)
+    projects: list[ParsedProjectItem] = Field(default_factory=list)
+    education: list[ParsedEducationItem] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
+    achievements: list[str] = Field(default_factory=list)
+
+
+# ─── 1. PDF & DOCX Text Extraction ──────────────────────────────────────────
 
 def extract_text_from_pdf(file_path: str) -> str:
     """Extract all text from a PDF file."""
@@ -27,6 +78,45 @@ def extract_text_from_pdf(file_path: str) -> str:
         if page_text:
             text_parts.append(page_text)
     return "\n".join(text_parts)
+
+
+def extract_text_from_docx(file_path: str) -> str:
+    """Extract text from paragraphs and tables of a .docx file."""
+    if not HAS_DOCX:
+        raise RuntimeError("python-docx is not installed. Run: pip install python-docx")
+
+    doc = DocxDocument(file_path)
+    parts: list[str] = []
+    for para in doc.paragraphs:
+        txt = (para.text or "").strip()
+        if txt:
+            parts.append(txt)
+    for table in doc.tables:
+        for row in table.rows:
+            row_cells = []
+            seen_cell_ids = set()
+            for cell in row.cells:
+                if id(cell._tc) in seen_cell_ids:
+                    continue
+                seen_cell_ids.add(id(cell._tc))
+                cell_txt = " ".join(
+                    p.text.strip() for p in cell.paragraphs if p.text and p.text.strip()
+                ).strip()
+                if cell_txt:
+                    row_cells.append(cell_txt)
+            if row_cells:
+                parts.append(" | ".join(row_cells))
+    return "\n".join(parts)
+
+
+def extract_text_from_resume(file_path: str) -> str:
+    """Unified text extraction dispatcher supporting .pdf and .docx resumes."""
+    ext = Path(file_path).suffix.lower()
+    if ext == ".pdf":
+        return extract_text_from_pdf(file_path)
+    if ext == ".docx":
+        return extract_text_from_docx(file_path)
+    raise ValueError(f"Unsupported resume file format: '{ext}'. Only .pdf and .docx are supported.")
 
 
 # ─── 2. Section Extraction (NLP/Regex) ───────────────────────────────────────
@@ -116,7 +206,102 @@ def extract_resume_sections(text: str) -> dict:
     if not sections["skills"] and sections["technologies"]:
         sections["skills"] = [t["name"] for t in sections["technologies"]]
 
+    sections["parse_source"] = "fallback"
     return sections
+
+
+def _coerce_structured_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize minor shape variations from LLM output before Pydantic validation."""
+    normalized: dict[str, Any] = {
+        "summary": str(raw.get("summary") or "").strip(),
+        "skills": [str(s).strip() for s in (raw.get("skills") or []) if str(s).strip()],
+        "certifications": [str(c).strip() for c in (raw.get("certifications") or []) if str(c).strip()],
+        "achievements": [str(a).strip() for a in (raw.get("achievements") or []) if str(a).strip()],
+    }
+
+    techs = []
+    for t in raw.get("technologies") or []:
+        if isinstance(t, dict) and t.get("name"):
+            techs.append({"name": str(t["name"]).strip(), "category": str(t.get("category") or "other").strip()})
+        elif isinstance(t, str) and t.strip():
+            techs.append({"name": t.strip(), "category": "other"})
+    normalized["technologies"] = techs
+
+    exps = []
+    for e in raw.get("experience") or []:
+        if isinstance(e, dict):
+            title = str(e.get("title") or e.get("role") or "").strip()
+            details = [str(d).strip() for d in (e.get("details") or e.get("bullets") or []) if str(d).strip()]
+            if title or details:
+                exps.append({"title": title or "Experience", "details": details})
+        elif isinstance(e, str) and e.strip():
+            exps.append({"title": e.strip(), "details": []})
+    normalized["experience"] = exps
+
+    projs = []
+    for p in raw.get("projects") or []:
+        if isinstance(p, dict):
+            name = str(p.get("name") or p.get("title") or "").strip()
+            desc = str(p.get("description") or "").strip()
+            p_techs = [str(x).strip() for x in (p.get("technologies") or []) if str(x).strip()]
+            if name or desc:
+                projs.append({"name": name or "Project", "description": desc, "technologies": p_techs})
+        elif isinstance(p, str) and p.strip():
+            projs.append({"name": p.strip(), "description": "", "technologies": []})
+    normalized["projects"] = projs
+
+    edus = []
+    for ed in raw.get("education") or []:
+        if isinstance(ed, dict):
+            edus.append({
+                "degree": str(ed.get("degree") or "").strip(),
+                "institution": str(ed.get("institution") or ed.get("school") or "").strip(),
+                "year": str(ed.get("year") or "").strip(),
+            })
+        elif isinstance(ed, str) and ed.strip():
+            edus.append({"degree": ed.strip(), "institution": "", "year": ""})
+    normalized["education"] = edus
+
+    return normalized
+
+
+async def extract_resume_sections_structured(text: str) -> dict[str, Any]:
+    """Primary Pydantic-validated Gemini resume extraction with regex fallback."""
+    if gemini_service.HAS_GEMINI and text and text.strip():
+        prompt = (
+            "Extract structured sections from the following resume text.\n\n"
+            f"Resume Text:\n{text[:12000]}\n\n"
+            "Return ONLY valid JSON matching this schema:\n"
+            '{\n'
+            '  "summary": "<concise professional summary>",\n'
+            '  "skills": ["<skill>", ...],\n'
+            '  "technologies": [{"name": "<tech>", "category": "<languages|frameworks|databases|cloud|ai_ml|tools|other>"}],\n'
+            '  "experience": [{"title": "<role | company | dates>", "details": ["<bullet>", ...]}],\n'
+            '  "projects": [{"name": "<project name>", "description": "<1-2 sentence summary>", "technologies": ["<tech>"]}],\n'
+            '  "education": [{"degree": "<degree>", "institution": "<school>", "year": "<year>"}],\n'
+            '  "certifications": ["<cert>", ...],\n'
+            '  "achievements": ["<achievement>", ...]\n'
+            '}'
+        )
+        try:
+            raw = await gemini_service.generate_json_response(
+                prompt,
+                system_instruction="You are a precise resume parser. Respond with valid JSON only.",
+            )
+            if isinstance(raw, dict):
+                validated = ParsedResumeSections.model_validate(_coerce_structured_payload(raw))
+                result = validated.model_dump()
+                if not result["technologies"]:
+                    result["technologies"] = _extract_technologies(text)
+                if not result["skills"] and result["technologies"]:
+                    result["skills"] = [t["name"] for t in result["technologies"]]
+                result["raw_text"] = text
+                result["parse_source"] = "gemini"
+                return result
+        except Exception as exc:
+            logger.warning("Gemini structured resume extraction failed, using regex fallback: %s", exc)
+
+    return extract_resume_sections(text)
 
 
 def _parse_skills(content: str) -> list:

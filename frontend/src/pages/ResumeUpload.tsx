@@ -126,8 +126,8 @@ export default function ResumeUpload() {
     if (!file) return;
     setUploadError('');
 
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      setUploadError('Only PDF files are accepted.');
+    if (!file.name.toLowerCase().endsWith('.pdf') && !file.name.toLowerCase().endsWith('.docx')) {
+      setUploadError('Only PDF and DOCX files are accepted.');
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -209,11 +209,11 @@ export default function ResumeUpload() {
         <PageHeader
           breadcrumbs={[{ label: 'Workspace', to: '/dashboard' }, { label: 'Resume' }]}
           title="Resume Analyzer & Optimizer"
-          description="Upload PDF resumes (up to 5 MB), inspect ATS and skill-gap scores, and generate company-tailored PDFs."
+          description="Upload PDF or DOCX resumes (up to 5 MB), inspect ATS and skill-gap scores, and generate company-tailored PDFs."
           actions={
             <Button size="sm" onClick={() => !uploading && fileRef.current?.click()} disabled={uploading}>
               <Upload className="size-3.5" />
-              Upload PDF
+              Upload Resume
             </Button>
           }
         />
@@ -288,7 +288,7 @@ export default function ResumeUpload() {
                   <input
                     ref={fileRef}
                     type="file"
-                    accept=".pdf,application/pdf"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                     className="hidden"
                     onChange={(e) => {
                       handleUpload(e.target.files?.[0]);
@@ -300,7 +300,7 @@ export default function ResumeUpload() {
                     <div className="max-w-xs mx-auto space-y-3">
                       <div className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
                         <Loader2 className="size-4 animate-spin text-primary" />
-                        <span>Uploading and parsing PDF…</span>
+                        <span>Uploading and parsing resume…</span>
                       </div>
                       <Progress value={uploadProgress} aria-label="Resume upload progress" />
                       <p className="text-xs font-mono tabular-nums text-muted-foreground">
@@ -313,10 +313,10 @@ export default function ResumeUpload() {
                         <Upload className="size-4" />
                       </div>
                       <p className="text-sm font-medium text-foreground">
-                        Drop a PDF resume here, or click to browse
+                        Drop a PDF or DOCX resume here, or click to browse
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        PDF only · Maximum file size 5 MB
+                        PDF or DOCX · Maximum file size 5 MB
                       </p>
                     </div>
                   )}
@@ -367,11 +367,11 @@ export default function ResumeUpload() {
                 <EmptyState
                   icon={FileText}
                   title="No resumes uploaded yet"
-                  description="Upload a PDF resume above to unlock ATS scoring, resume-grounded interview questions, and company-specific optimization."
+                  description="Upload a PDF or DOCX resume above to unlock ATS scoring, resume-grounded interview questions, and company-specific optimization."
                   action={
                     <Button size="sm" onClick={() => fileRef.current?.click()}>
                       <Upload className="size-3.5" />
-                      Upload PDF Resume
+                      Upload Resume
                     </Button>
                   }
                 />

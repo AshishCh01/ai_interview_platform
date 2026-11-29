@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Volume2,
   VolumeX,
@@ -20,6 +20,7 @@ import {
   History,
   ArrowRight,
   Loader2,
+  Briefcase,
 } from 'lucide-react';
 import {
   authFetch,
@@ -42,6 +43,14 @@ const ROUND_TITLES: Record<string, string> = {
   behavioral: 'Behavioral Interview',
   dsa: 'DSA Round',
   system_design: 'System Design Round',
+  resume_grill: 'Resume & Project Deep-Dive',
+};
+
+const EXPERIENCE_LABELS: Record<string, string> = {
+  student_intern: 'Student / Intern',
+  fresher: 'Fresher / New Grad',
+  mid: 'Mid-Level (1–3 Yrs)',
+  senior: 'Senior',
 };
 
 const MAX_WS_RECONNECTS = 3;
@@ -106,12 +115,25 @@ function formatDuration(secs: number): string {
 export default function AIInterviewRoom() {
   const { roundType = 'technical' } = useParams();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const initialMode = searchParams.get('mode') === 'timed' ? 'timed' : 'questions';
   const durationMins = Math.min(90, Math.max(5, parseInt(searchParams.get('duration') || '30', 10) || 30));
   const maxQ = Math.min(20, Math.max(1, parseInt(searchParams.get('questions') || '5', 10) || 5));
   const company = searchParams.get('company');
   const role = searchParams.get('role');
   const initialDifficulty = searchParams.get('difficulty');
+  const initialExperienceLevel = searchParams.get('experience_level') || 'fresher';
+  const useResumeParam = searchParams.get('use_resume') !== 'false';
+  const resumeIdParam = searchParams.get('resume_id');
+  const jobDescriptionParam =
+    ((location.state as { jobDescription?: string } | null)?.jobDescription ||
+      searchParams.get('job_description') ||
+      '').trim();
+  const customSkillsParam = (searchParams.get('custom_skills') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const customSkillsKey = customSkillsParam.join(',');
   const forceRest = searchParams.get('transport') === 'rest';
   const navigate = useNavigate();
 
@@ -141,6 +163,9 @@ export default function AIInterviewRoom() {
   const [agentNote, setAgentNote] = useState('Initializing session');
   const [streak, setStreak] = useState({ good: 0, weak: 0 });
   const [hasResume, setHasResume] = useState(false);
+  const [hasJobDescription, setHasJobDescription] = useState(Boolean(jobDescriptionParam));
+  const [resumeSource, setResumeSource] = useState<'resume' | 'custom_skills' | 'none'>('none');
+  const [experienceLevel, setExperienceLevel] = useState(initialExperienceLevel);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'rest_fallback'>(
     forceRest ? 'rest_fallback' : 'connecting',
   );
@@ -312,6 +337,12 @@ export default function AIInterviewRoom() {
           if (ev.mode === 'timed' || ev.mode === 'questions') setSessionMode(ev.mode);
           if (typeof ev.duration_mins === 'number') setSessionDurationMins(ev.duration_mins);
           if (typeof ev.deadline_ts === 'number') setDeadlineTs(ev.deadline_ts);
+          if (ev.experience_level) setExperienceLevel(ev.experience_level);
+          if (typeof ev.has_resume === 'boolean') setHasResume(ev.has_resume);
+          if (typeof ev.has_job_description === 'boolean') setHasJobDescription(ev.has_job_description);
+          if (ev.resume_source === 'resume' || ev.resume_source === 'custom_skills' || ev.resume_source === 'none') {
+            setResumeSource(ev.resume_source);
+          }
 
           if (ev.status === 'completed' && ev.summary) {
             applySummary(ev.summary);
@@ -494,6 +525,11 @@ export default function AIInterviewRoom() {
           max_questions: initialMode === 'timed' ? 20 : maxQ,
           mode: initialMode,
           ...(initialMode === 'timed' ? { duration_mins: durationMins } : {}),
+          use_resume: useResumeParam,
+          ...(resumeIdParam ? { resume_id: resumeIdParam } : {}),
+          experience_level: initialExperienceLevel,
+          ...(customSkillsParam.length > 0 ? { custom_skills: customSkillsParam } : {}),
+          ...(jobDescriptionParam ? { job_description: jobDescriptionParam } : {}),
         }),
       });
       if (!res.ok) {
@@ -516,6 +552,15 @@ export default function AIInterviewRoom() {
       setAgentNote(data.action_reason || 'Opening question');
       setStreak(data.streak || { good: 0, weak: 0 });
       setHasResume(Boolean(data.has_resume));
+      if (typeof data.has_job_description === 'boolean') setHasJobDescription(data.has_job_description);
+      setResumeSource(
+        data.resume_source === 'resume' || data.resume_source === 'custom_skills'
+          ? data.resume_source
+          : data.has_resume
+            ? 'resume'
+            : 'none',
+      );
+      if (data.experience_level) setExperienceLevel(data.experience_level);
       setMessages([
         {
           role: 'ai',
@@ -538,7 +583,23 @@ export default function AIInterviewRoom() {
       setLoading(false);
       setStatusText('');
     }
-  }, [roundType, company, role, initialDifficulty, maxQ, initialMode, durationMins, speak, forceRest, connectWebSocket]);
+  }, [
+    roundType,
+    company,
+    role,
+    initialDifficulty,
+    maxQ,
+    initialMode,
+    durationMins,
+    useResumeParam,
+    resumeIdParam,
+    initialExperienceLevel,
+    customSkillsKey,
+    jobDescriptionParam,
+    speak,
+    forceRest,
+    connectWebSocket,
+  ]);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -1151,14 +1212,45 @@ export default function AIInterviewRoom() {
                 <Separator />
 
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Experience Level</span>
+                  <StatusBadge tone="neutral">
+                    {EXPERIENCE_LABELS[experienceLevel] || experienceLevel}
+                  </StatusBadge>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground inline-flex items-center gap-1.5">
                     <FileText className="size-3.5" />
                     Resume Context
                   </span>
-                  <StatusBadge tone={hasResume ? 'success' : 'neutral'}>
-                    {hasResume ? 'Attached' : 'None'}
+                  <StatusBadge
+                    tone={
+                      resumeSource === 'resume'
+                        ? 'success'
+                        : resumeSource === 'custom_skills'
+                          ? 'accent'
+                          : 'neutral'
+                    }
+                  >
+                    {resumeSource === 'resume'
+                      ? 'Attached'
+                      : resumeSource === 'custom_skills'
+                        ? 'Quick Profile'
+                        : hasResume
+                          ? 'Attached'
+                          : 'Standard'}
                   </StatusBadge>
                 </div>
+
+                {hasJobDescription && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground inline-flex items-center gap-1.5">
+                      <Briefcase className="size-3.5" />
+                      Target JD
+                    </span>
+                    <StatusBadge tone="accent">Attached</StatusBadge>
+                  </div>
+                )}
 
                 {wsStatus === 'rest_fallback' && sessionId && !forceRest && (
                   <Button
