@@ -466,3 +466,69 @@ def test_existing_feature_routes_still_load(monkeypatch):
         assert client.get("/users/me").status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_roadmap_reads_real_coding_totals_and_revoked_tokens_persist(monkeypatch):
+    import asyncio
+    from backend.auth import jwt_handler
+    from backend.data.coding_problems import PROBLEMS
+    from backend.models import documents as doc_mod
+    from backend.routers import roadmap_router
+
+    # 1. Verify roadmap coding totals match PROBLEMS dynamically
+    class _EmptyQuery:
+        def sort(self, *a, **k):
+            return self
+        async def first_or_none(self):
+            return None
+        async def to_list(self):
+            return []
+
+    monkeypatch.setattr(roadmap_router.CodingSubmission, "user_id", _FieldExpr("user_id"), raising=False)
+    monkeypatch.setattr(roadmap_router.CodingSubmission, "find", lambda *a, **k: _EmptyQuery())
+    monkeypatch.setattr(roadmap_router.ResumeAnalysis, "user_id", _FieldExpr("user_id"), raising=False)
+    monkeypatch.setattr(roadmap_router.ResumeAnalysis, "created_at", _FieldExpr("created_at"), raising=False)
+    monkeypatch.setattr(roadmap_router.ResumeAnalysis, "find", lambda *a, **k: _EmptyQuery())
+    monkeypatch.setattr(roadmap_router.InterviewSession, "user_id", _FieldExpr("user_id"), raising=False)
+    monkeypatch.setattr(roadmap_router.InterviewSession, "find", lambda *a, **k: _EmptyQuery())
+    monkeypatch.setattr(roadmap_router.AIInterviewSession, "user_id", _FieldExpr("user_id"), raising=False)
+    monkeypatch.setattr(roadmap_router.AIInterviewSession, "find", lambda *a, **k: _EmptyQuery())
+
+    user_data = asyncio.run(roadmap_router._gather_user_data("u-1"))
+    assert user_data["coding"]["total_problems"] == len(PROBLEMS)
+    assert user_data["coding"]["easy"]["total"] == len([p for p in PROBLEMS if p["difficulty"] == "easy"])
+    assert user_data["coding"]["medium"]["total"] == len([p for p in PROBLEMS if p["difficulty"] == "medium"])
+    assert user_data["coding"]["hard"]["total"] == len([p for p in PROBLEMS if p["difficulty"] == "hard"])
+
+    # 2. Verify refresh token revocation persists via RevokedToken even if memory cache clears
+    revoked_store = []
+
+    class FakeRevokedToken:
+        token = _FieldExpr("token")
+
+        def __init__(self, token: str, expires_at=None):
+            self.token = token
+            self.expires_at = expires_at
+
+        async def insert(self):
+            revoked_store.append(self)
+
+        @classmethod
+        async def find_one(cls, *filters):
+            for item in revoked_store:
+                if _match_filters(item, filters):
+                    return item
+            return None
+
+    monkeypatch.setattr(doc_mod, "RevokedToken", FakeRevokedToken)
+    refresh_tok = jwt_handler.create_refresh_token("user-123")
+    asyncio.run(jwt_handler.revoke_refresh_token(refresh_tok))
+    assert len(revoked_store) == 1
+
+    # Simulate server restart by clearing in-memory set
+    jwt_handler._blacklisted_refresh_tokens.clear()
+    try:
+        asyncio.run(jwt_handler.verify_refresh_token_async(refresh_tok))
+        raise AssertionError("Expected revoked token to be rejected from DB")
+    except Exception as exc:
+        assert getattr(exc, "status_code", None) == 401

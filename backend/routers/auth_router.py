@@ -12,8 +12,8 @@ from backend.models.schemas import (
 from backend.auth.jwt_handler import (
     create_token_pair,
     create_access_token,
-    verify_refresh_token,
-    blacklist_refresh_token,
+    verify_refresh_token_async,
+    revoke_refresh_token,
 )
 from backend.auth.oauth_google import get_google_auth_url, exchange_code_for_user_info
 from backend.core.config import get_settings
@@ -79,9 +79,9 @@ async def login(payload: UserLogin):
 
 
 @router.post("/refresh", response_model=AccessTokenResponse)
-def refresh_token(payload: RefreshRequest):
+async def refresh_token(payload: RefreshRequest):
     """Issue a new access token using a valid refresh token."""
-    user_id = verify_refresh_token(payload.refresh_token)
+    user_id = await verify_refresh_token_async(payload.refresh_token)
     return {
         "access_token": create_access_token(user_id),
         "token_type": "bearer",
@@ -89,9 +89,9 @@ def refresh_token(payload: RefreshRequest):
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(payload: RefreshRequest):
+async def logout(payload: RefreshRequest):
     """Revoke a refresh token (logout)."""
-    blacklist_refresh_token(payload.refresh_token)
+    await revoke_refresh_token(payload.refresh_token)
 
 
 # ─── Google OAuth ──────────────────────────────────────────────────────────────

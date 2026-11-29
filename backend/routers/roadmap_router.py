@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from backend.models import User, CodingSubmission, ResumeAnalysis, InterviewSession, AIInterviewSession
 from backend.auth.dependencies import get_current_user
+from backend.data.coding_problems import PROBLEMS
 from backend.services.roadmap_engine import generate_roadmap, analyze_weaknesses, TOPICS, COMPANY_FOCUS, RESOURCES
 
 router = APIRouter(prefix="/roadmap", tags=["AI Roadmap"])
@@ -15,12 +16,21 @@ async def _gather_user_data(user_id: str) -> dict:
     subs = await CodingSubmission.find(CodingSubmission.user_id == user_id).to_list()
     solved_ids = {s.problem_id for s in subs if s.status == "accepted"}
     coding = {
-        "total_problems": 20,
+        "total_problems": len(PROBLEMS),
         "problems_solved": len(solved_ids),
         "total_submissions": len(subs),
-        "easy": {"total": 9, "solved": len([s for s in subs if s.status == "accepted"])},
-        "medium": {"total": 9, "solved": 0},
-        "hard": {"total": 2, "solved": 0},
+        "easy": {
+            "total": len([p for p in PROBLEMS if p["difficulty"] == "easy"]),
+            "solved": len([p for p in PROBLEMS if p["difficulty"] == "easy" and p["id"] in solved_ids]),
+        },
+        "medium": {
+            "total": len([p for p in PROBLEMS if p["difficulty"] == "medium"]),
+            "solved": len([p for p in PROBLEMS if p["difficulty"] == "medium" and p["id"] in solved_ids]),
+        },
+        "hard": {
+            "total": len([p for p in PROBLEMS if p["difficulty"] == "hard"]),
+            "solved": len([p for p in PROBLEMS if p["difficulty"] == "hard" and p["id"] in solved_ids]),
+        },
     }
 
     # Resume data
