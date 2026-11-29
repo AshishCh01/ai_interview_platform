@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu,
+  PanelLeft,
   Search,
   Sun,
   Moon,
@@ -80,6 +81,8 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+const SIDEBAR_STORAGE_KEY = 'probeai-sidebar-open';
+
 export function AppShell({ children, pageTitle }: AppShellProps) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -87,6 +90,36 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [commandOpen, setCommandOpen] = React.useState(false);
+  const [desktopOpen, setDesktopOpen] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleDesktopSidebar = React.useCallback(() => {
+    setDesktopOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        toggleDesktopSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleDesktopSidebar]);
 
   const currentLabel = pageTitle || getRouteLabel(pathname);
   const displayName = user?.name || user?.email || 'Guest Preview';
@@ -98,6 +131,29 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
     navigate('/');
   };
 
+  const sidebarToggleButton = (className?: string) => (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={toggleDesktopSidebar}
+          aria-label={desktopOpen ? 'Hide sidebar' : 'Show sidebar'}
+          aria-expanded={desktopOpen}
+          className={className}
+        >
+          <PanelLeft className="size-4" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent className="flex items-center gap-2">
+        <span>Toggle sidebar</span>
+        <kbd className="rounded bg-background/20 px-1.5 py-0.5 text-[10px] font-mono">
+          Ctrl+Shift+S
+        </kbd>
+      </TooltipContent>
+    </Tooltip>
+  );
+
   return (
     <div className="min-h-screen bg-background text-foreground flex">
       <a
@@ -106,29 +162,40 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
       >
         Skip to main content
       </a>
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-sidebar border-r border-sidebar-border z-20">
-        <div className="h-14 px-4 flex items-center border-b border-sidebar-border shrink-0">
-          <Link to={user ? '/dashboard' : '/'} className="focus-visible:outline-none">
-            <BrandLogo size="sm" showWordmark />
-          </Link>
-        </div>
+      {/* Desktop Sidebar (collapsible) */}
+      <aside
+        aria-hidden={!desktopOpen}
+        className={cn(
+          'hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-sidebar z-20 overflow-hidden transition-[width] duration-200 ease-out',
+          desktopOpen
+            ? 'md:w-60 border-r border-sidebar-border'
+            : 'md:w-0 border-r-0 pointer-events-none invisible',
+        )}
+      >
+        <div className="w-60 h-full flex flex-col">
+          <div className="h-14 px-4 flex items-center justify-between border-b border-sidebar-border shrink-0">
+            <Link to={user ? '/dashboard' : '/'} className="focus-visible:outline-none">
+              <BrandLogo size="sm" showWordmark />
+            </Link>
+            {sidebarToggleButton()}
+          </div>
 
-        <SidebarNav />
+          <SidebarNav />
 
-        <div className="p-3 border-t border-sidebar-border space-y-1">
-          <Link
-            to="/style-guide"
-            className={cn(
-              'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs transition-colors',
-              pathname === '/style-guide'
-                ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
-                : 'text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/60',
-            )}
-          >
-            <Palette className="size-3.5 shrink-0" />
-            <span>Style Guide</span>
-          </Link>
+          <div className="p-3 border-t border-sidebar-border space-y-1">
+            <Link
+              to="/style-guide"
+              className={cn(
+                'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs transition-colors',
+                pathname === '/style-guide'
+                  ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/60',
+              )}
+            >
+              <Palette className="size-3.5 shrink-0" />
+              <span>Style Guide</span>
+            </Link>
+          </div>
         </div>
       </aside>
 
@@ -157,7 +224,12 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
       </Sheet>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 md:pl-60">
+      <div
+        className={cn(
+          'flex-1 flex flex-col min-w-0 transition-[padding] duration-200 ease-out',
+          desktopOpen ? 'md:pl-60' : 'md:pl-0',
+        )}
+      >
         {/* Top Bar */}
         <header className="sticky top-0 z-30 h-14 border-b border-border bg-background/95 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -170,6 +242,15 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
             >
               <Menu className="size-4" />
             </Button>
+            {!desktopOpen && (
+              <div className="hidden md:flex items-center gap-2 mr-1">
+                {sidebarToggleButton()}
+                <Link to={user ? '/dashboard' : '/'} className="focus-visible:outline-none">
+                  <BrandLogo size="sm" />
+                </Link>
+                <Separator orientation="vertical" className="h-4 mx-0.5" />
+              </div>
+            )}
             <span className="text-sm font-medium text-foreground truncate">{currentLabel}</span>
           </div>
 
@@ -272,7 +353,10 @@ export function AppShell({ children, pageTitle }: AppShellProps) {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-6xl w-full mx-auto focus:outline-none"
+          className={cn(
+            'flex-1 px-4 sm:px-6 lg:px-8 py-6 w-full mx-auto focus:outline-none transition-[max-width] duration-200',
+            desktopOpen ? 'max-w-6xl' : 'max-w-7xl',
+          )}
         >
           {children}
         </main>

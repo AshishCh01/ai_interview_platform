@@ -194,7 +194,7 @@ PROBLEMS = [
         "links": {"leetcode": "https://leetcode.com/problems/lru-cache/", "gfg": "https://www.geeksforgeeks.org/lru-cache-implementation/"},
     },
     {
-        "id": 17, "title": "Number of Islands", "category": "trees", "difficulty": "medium",
+        "id": 17, "title": "Number of Islands", "category": "graphs", "difficulty": "medium",
         "description": "Given a 2D grid of '1's (land) and '0's (water), count the number of islands.",
         "examples": [{"input": 'grid = [["1","1","0"],["1","1","0"],["0","0","1"]]', "output": "2"}],
         "constraints": ["1 ≤ m, n ≤ 300"],
@@ -243,25 +243,35 @@ PROBLEMS = [
     },
 ]
 
-# DSA Roadmap for the preparation section
+from backend.data.striver_problems_batch1 import STRIVER_BATCH_1
+from backend.data.striver_problems_batch2 import STRIVER_BATCH_2
+
+PROBLEMS.extend(STRIVER_BATCH_1)
+PROBLEMS.extend(STRIVER_BATCH_2)
+
+# Striver-style 12-week DSA Roadmap for the preparation section (200 curated problems)
 DSA_ROADMAP = [
-    {"week": 1, "title": "Arrays & Hashing", "topics": ["Two Pointers", "Hash Maps", "Prefix Sum"], "problems": [1, 3, 8, 18]},
-    {"week": 2, "title": "Strings & Sliding Window", "topics": ["String Manipulation", "Sliding Window", "Two Pointers"], "problems": [2, 7, 10, 14]},
-    {"week": 3, "title": "Linked Lists", "topics": ["Reversal", "Merge", "Fast/Slow Pointer"], "problems": [6, 11]},
-    {"week": 4, "title": "Stacks & Queues", "topics": ["Stack Operations", "Monotonic Stack", "Queue"], "problems": [7, 20]},
-    {"week": 5, "title": "Trees & Graphs", "topics": ["BFS", "DFS", "Binary Trees"], "problems": [17]},
-    {"week": 6, "title": "Dynamic Programming", "topics": ["1D DP", "2D DP", "Knapsack"], "problems": [5, 9, 19]},
-    {"week": 7, "title": "Advanced Patterns", "topics": ["Greedy", "Intervals", "Design"], "problems": [12, 13, 15, 16]},
-    {"week": 8, "title": "Hard Problems & Review", "topics": ["Two Pointers Advanced", "DP Advanced", "System Design"], "problems": [20, 16]},
+    {"week": 1, "title": "Arrays & Hashing Fundamentals", "topics": ["Two Pointers", "Hash Maps", "Prefix Sum", "Boyer-Moore"], "problems": [1, 3, 4, 18, 21, 23, 26, 96, 98, 99, 100, 101, 104]},
+    {"week": 2, "title": "Matrices, Subarrays & Intervals", "topics": ["Matrix Traversal", "4Sum", "Kadane", "Intervals"], "problems": [12, 13, 15, 22, 24, 25, 27, 97, 102, 103, 105, 106, 107, 108, 109]},
+    {"week": 3, "title": "Binary Search (1D, 2D & Search Space)", "topics": ["Binary Search", "Rotated Arrays", "BS on Answers"], "problems": [8, 28, 29, 30, 31, 32, 33, 110, 111, 112, 113, 114, 115, 116, 117, 118]},
+    {"week": 4, "title": "Strings & Sliding Window", "topics": ["Anagrams", "Sliding Window", "Palindromes", "String Matching"], "problems": [2, 10, 14, 34, 35, 36, 37, 38, 39, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128]},
+    {"week": 5, "title": "Linked Lists", "topics": ["Reversal", "Fast/Slow Pointer", "k-Group", "Random Pointer"], "problems": [6, 11, 40, 41, 42, 43, 44, 45, 46, 129, 130, 131, 132, 133, 134, 135, 136, 137]},
+    {"week": 6, "title": "Stacks, Queues & Monotonic Patterns", "topics": ["Stack", "Monotonic Stack/Deque", "LFU/LRU Design"], "problems": [7, 47, 48, 49, 50, 51, 52, 53, 138, 139, 140, 141, 142, 143, 144, 145, 146]},
+    {"week": 7, "title": "Binary Trees Fundamentals", "topics": ["DFS", "BFS", "LCA", "Serialization", "Vertical Order"], "problems": [54, 55, 56, 57, 58, 59, 60, 61, 62, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156]},
+    {"week": 8, "title": "BST, Tries & Bit Manipulation", "topics": ["BST Operations", "Prefix Trees", "XOR & Bitmasks"], "problems": [63, 64, 157, 158, 159, 160, 161, 162, 163, 164, 196, 197, 198, 199, 200]},
+    {"week": 9, "title": "Heaps & Greedy Algorithms", "topics": ["Two Heaps", "Top-K", "Interval Scheduling", "Greedy"], "problems": [75, 76, 77, 78, 79, 86, 87, 88, 89, 176, 177, 178, 184, 185, 186, 187]},
+    {"week": 10, "title": "Graphs I: Traversal, Bipartite & Topo Sort", "topics": ["Grid BFS/DFS", "Multi-Source BFS", "Kahn's Algo"], "problems": [17, 65, 66, 67, 68, 69, 70, 71, 165, 166, 167, 168]},
+    {"week": 11, "title": "Graphs II & Backtracking", "topics": ["Dijkstra", "DSU", "MST", "Bridges", "Backtracking"], "problems": [72, 73, 74, 80, 81, 82, 83, 84, 85, 169, 170, 171, 172, 173, 174, 175, 179, 180, 181, 182, 183]},
+    {"week": 12, "title": "Dynamic Programming & System Design", "topics": ["1D/2D DP", "Stocks DP", "LIS/LCS", "MCM", "LRU Cache"], "problems": [5, 9, 16, 19, 20, 90, 91, 92, 93, 94, 95, 188, 189, 190, 191, 192, 193, 194, 195]},
 ]
 
 # Company-specific preparation paths
 COMPANY_PATHS = {
-    "Google": {"focus": ["Arrays", "Trees", "DP", "Graph"], "problems": [1, 4, 5, 7, 8, 15, 17, 20], "tips": "Google loves algorithmic thinking. Focus on optimal time complexity and clean code."},
-    "Amazon": {"focus": ["Arrays", "Trees", "Design", "DP"], "problems": [1, 3, 6, 9, 12, 17, 18, 19], "tips": "Amazon asks Leadership Principles behavioral questions alongside coding. Practice both."},
-    "Meta": {"focus": ["Arrays", "Strings", "Graphs", "DP"], "problems": [1, 2, 7, 13, 14, 15, 17], "tips": "Meta values speed. Practice solving medium problems in under 20 minutes."},
-    "Microsoft": {"focus": ["Arrays", "Linked Lists", "Trees", "Design"], "problems": [1, 4, 6, 11, 15, 16, 17, 18], "tips": "Microsoft focuses on clean object-oriented design and edge case handling."},
-    "Apple": {"focus": ["Arrays", "Strings", "Linked Lists"], "problems": [1, 6, 11, 18], "tips": "Apple values elegant, readable solutions. Focus on code quality over brute force."},
+    "Google": {"focus": ["Arrays", "Binary Search", "Trees", "Graphs", "Tries", "DP"], "problems": [1, 4, 8, 15, 17, 20, 24, 31, 33, 52, 60, 68, 72, 73, 85, 90, 95, 104, 109, 117, 127, 155, 161, 164, 170, 175, 187, 194], "tips": "Google emphasizes optimal time/space complexity, clean edge-case handling, and graph/DP/trie fluency."},
+    "Amazon": {"focus": ["Arrays", "Trees", "Graphs", "Heaps", "Design"], "problems": [1, 3, 6, 9, 12, 16, 17, 19, 21, 35, 46, 50, 59, 67, 75, 77, 87, 94, 108, 115, 136, 140, 146, 163, 174, 182, 191], "tips": "Amazon pairs Leadership Principles behavioral depth with practical BFS/DFS, trees, heaps, and OO/system design."},
+    "Meta": {"focus": ["Arrays", "Strings", "Trees", "Graphs", "Backtracking"], "problems": [1, 2, 7, 13, 14, 15, 26, 38, 43, 57, 60, 61, 65, 68, 76, 80, 89, 104, 111, 125, 135, 152, 154, 162, 172, 185, 195], "tips": "Meta prioritizes coding speed and accuracy — aim to solve two medium problems cleanly within 35 minutes."},
+    "Microsoft": {"focus": ["Arrays", "Linked Lists", "Trees", "Strings", "Design"], "problems": [1, 4, 6, 11, 15, 16, 22, 25, 28, 36, 41, 45, 56, 62, 63, 82, 91, 101, 118, 133, 137, 146, 156, 161, 183, 193], "tips": "Microsoft looks for clean modular code, linked-list/tree pointer safety, and strong debugging intuition."},
+    "Apple": {"focus": ["Arrays", "Strings", "Trees", "Linked Lists", "Bit Manipulation"], "problems": [1, 6, 11, 16, 18, 23, 39, 50, 54, 66, 96, 99, 118, 120, 129, 148, 196, 197, 198, 200], "tips": "Apple values readable, bug-free implementations, systems intuition, and clear explanation of trade-offs."},
 }
 
 

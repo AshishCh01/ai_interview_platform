@@ -64,15 +64,36 @@ const MonacoEditor = lazy(() => import('@monaco-editor/react'));
 
 const CATEGORIES = [
   { key: 'all', label: 'All Topics' },
-  { key: 'arrays', label: 'Arrays' },
+  { key: 'arrays', label: 'Arrays & Matrices' },
+  { key: 'binary_search', label: 'Binary Search' },
   { key: 'strings', label: 'Strings' },
   { key: 'linked_lists', label: 'Linked Lists' },
-  { key: 'trees', label: 'Trees & Graphs' },
+  { key: 'stacks_queues', label: 'Stacks & Queues' },
+  { key: 'trees', label: 'Trees & BST' },
+  { key: 'tries', label: 'Tries' },
+  { key: 'graphs', label: 'Graphs' },
+  { key: 'heaps', label: 'Heaps & Priority Queue' },
+  { key: 'backtracking', label: 'Backtracking' },
+  { key: 'greedy', label: 'Greedy' },
   { key: 'dynamic_programming', label: 'Dynamic Programming' },
+  { key: 'bit_manipulation', label: 'Bit Manipulation' },
   { key: 'design', label: 'Design' },
 ];
 
-const COMPANIES = ['all', 'Google', 'Amazon', 'Meta', 'Microsoft', 'Apple', 'Goldman Sachs'];
+const COMPANIES = [
+  'all',
+  'Google',
+  'Amazon',
+  'Meta',
+  'Microsoft',
+  'Apple',
+  'Goldman Sachs',
+  'Uber',
+  'Bloomberg',
+  'Adobe',
+  'DoorDash',
+  'LinkedIn',
+];
 
 const LANGUAGES = [
   { key: 'python', label: 'Python' },
