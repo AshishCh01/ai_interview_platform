@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import { authFetch } from '../services/api';
-import { Clock, Play, Send, RotateCcw, ChevronLeft } from 'lucide-react';
+import { Clock, RotateCcw, ChevronLeft } from 'lucide-react';
 
 const DIFF_COLORS = { easy: '#10b981', medium: '#f59e0b', hard: '#ef4444' };
 
@@ -10,8 +10,8 @@ export default function CodingSession() {
   const { id } = useParams();
   const [problem, setProblem] = useState(null);
   const [lang, setLang] = useState('python');
-  const [results, setResults] = useState(null);
-  const [running, setRunning] = useState(false);
+  const [results] = useState(null);
+  const [running] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const editorRef = useRef(null);
   const timerRef = useRef(null);
@@ -22,26 +22,7 @@ export default function CodingSession() {
     return () => clearInterval(timerRef.current);
   }, [id]);
 
-  const getCode = () => editorRef.current?.getValue() || '';
   const starterCode = problem ? (lang === 'python' ? problem.starter_python : problem.starter_js) : '';
-
-  const runCode = async () => {
-    setRunning(true);
-    const res = await authFetch('/coding/run', {
-      method: 'POST',
-      body: JSON.stringify({ problem_id: +id, language: lang, code: getCode() }),
-    });
-    setResults(await res.json()); setRunning(false);
-  };
-
-  const submitCode = async () => {
-    setRunning(true);
-    const res = await authFetch('/coding/submit', {
-      method: 'POST',
-      body: JSON.stringify({ problem_id: +id, language: lang, code: getCode() }),
-    });
-    setResults(await res.json()); setRunning(false);
-  };
 
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const ss = String(elapsed % 60).padStart(2, '0');
@@ -125,29 +106,20 @@ export default function CodingSession() {
           <RotateCcw size={11} /> Reset
         </button>
 
-        <button
-          onClick={runCode} disabled={running}
-          style={{
-            display: 'flex', alignItems: 'center', gap: '5px', padding: '6px 14px',
-            borderRadius: '7px', fontSize: '12px', fontWeight: 600,
-            background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.25)',
-            color: running ? 'rgba(255,255,255,0.3)' : '#6ee7b7', cursor: running ? 'wait' : 'pointer',
-          }}
-        >
-          <Play size={11} /> Run
-        </button>
-
-        <button
-          onClick={submitCode} disabled={running}
-          className="btn-gradient"
-          style={{
-            display: 'flex', alignItems: 'center', gap: '5px', padding: '6px 16px',
-            borderRadius: '7px', fontSize: '12px', fontWeight: 700,
-            cursor: running ? 'wait' : 'pointer',
-          }}
-        >
-          <Send size={11} /> Submit
-        </button>
+        {problem.links?.leetcode && (
+          <a
+            href={problem.links.leetcode}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-gradient"
+            style={{
+              display: 'flex', alignItems: 'center', gap: '5px', padding: '6px 14px',
+              borderRadius: '7px', fontSize: '12px', fontWeight: 700, textDecoration: 'none',
+            }}
+          >
+            Solve on LeetCode ↗
+          </a>
+        )}
       </div>
 
       {/* ── Problem Panel ── */}

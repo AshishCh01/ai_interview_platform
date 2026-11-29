@@ -1,182 +1,184 @@
-# AI Code Interview
+# IntelliCode AI
 
-> A full-stack AI-powered interview preparation platform built with FastAPI, React, and Google Gemini.
-
----
-
-## 🚀 What it does
-
-- Mock interviews with AI-driven feedback
-- Resume analysis and optimization for job applications
-- In-browser coding challenges with evaluation
-- Personalized roadmap generation
-- Job matching and company-specific preparation
-- Resume PDF generation from optimized content
+> A full-stack agentic AI interview preparation platform built with FastAPI, LangGraph, React, MongoDB, and Google Gemini.
 
 ---
 
-## 🌟 Features
+## What It Does
 
-- AI Interview Practice: simulated interviews with audio/text feedback
-- Resume Upload & Analysis: parse, review, and score resumes
-- Coding Challenges: practice problems with in-browser editor support
-- Roadmap Generation: personalized study plans for interview readiness
-- Auth & User Management: secure login, registration, and JWT token flow
-- MongoDB Storage: store users, resumes, and session data
-- AI Job Matching Engine: recommends suitable job roles, company fit percentage, salary estimation and skill gap       analysis using AI
+- **Agentic AI Mock Interviews** with explicit LangGraph state transitions (`easy` / `medium` / `hard` adaptation, hints, topic switching, resume-aware topic plans, WebSocket token streaming + REST fallback, and voice input/TTS).
+- **Resume Upload, Analysis & Optimization** with ATS scoring, tailored interview questions, and PDF export.
+- **Coding Prep** with curated company-tagged DSA problems, hints, complexity notes, and external practice links.
+- **Personalized Roadmaps** built from coding, resume, and interview analytics.
+- **AI Job Matching Engine** for role fit, company recommendations, skill gap analysis, and salary estimation.
 
 ---
 
-## 🛠 Tech Stack
+## Tech Stack
 
 **Backend**
 - Python 3.13+
-- FastAPI
-- MongoDB + Beanie ODM
-- JWT authentication
-- Google Gemini AI integration
-- ReportLab for PDF generation
+- FastAPI + WebSockets (`uvicorn`)
+- LangGraph (`StateGraph` adaptive interview agent in `backend/ai/`)
+- MongoDB + Beanie ODM (`pymongo.AsyncMongoClient`)
+- JWT authentication (with MongoDB-backed refresh token revocation) + Google OAuth
+- Google Gemini (`google-genai`) with rule-based fallback
+- ReportLab / xhtml2pdf for resume PDF generation
 
 **Frontend**
-- React + Vite
-- Tailwind CSS
-- Monaco Editor
-- Lucide Icons
-- Chart.js
+- React + Vite + Tailwind CSS
+- Monaco Editor, Lucide Icons, Chart.js
+- Browser Web Speech API (STT + TTS)
 
 ---
 
-## ⚙️ Local Setup
+## Local Setup & Run
 
 ### Prerequisites
+- Python 3.11+ (tested with Python 3.13)
 - Node.js 18+
-- Python 3.11+
-- MongoDB (local or Atlas)
-- Google Gemini API key
+- MongoDB (Atlas or local MongoDB)
+- Google Gemini API key (optional — rule-based fallback works without a key)
 
-### 1. Clone repository
+### 1. Backend Setup
+From the project root (`ai_interview_platform/`):
 
-```bash
-git clone https://github.com/Arpita-Vaid/ai_code_interview.git
-cd ai_code_interview
-```
-
-### 2. Backend setup
-
-```bash
-py -3.13 -m venv backend/venv
-backend\venv\Scripts\activate  # Windows
-# source backend/venv/bin/activate  # macOS/Linux
+```powershell
+python -m venv backend/venv
+backend\venv\Scripts\activate      # Windows
+# source backend/venv/bin/activate # macOS/Linux
 pip install -r backend/requirements.txt
 ```
 
-If an existing `venv` was created with Python 3.10, stop the backend and rename that folder before creating the new environment. Reinstalling the requirements in the new venv will use Python 3.13.
-
-Create a `backend/.env` file with values such as:
+Create `backend/.env`:
 
 ```env
-MONGODB_URI=your_mongodb_atlas_uri
+MONGODB_URI=your_mongodb_uri
 SECRET_KEY=your_super_secret_key
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
 GOOGLE_CLIENT_ID=your-google-client-id
 GOOGLE_CLIENT_SECRET=your-google-client-secret
 GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback
 FRONTEND_URL=http://localhost:5173
 ```
 
-For local Google sign-in, add `http://localhost:8000/auth/google/callback` to the OAuth 2.0 client's **Authorized redirect URIs** in Google Cloud Console. Keep the production Render callback and frontend URLs configured in the Render backend environment.
+### 2. Frontend Setup
 
-Start the backend:
-
-```bash
-python -m uvicorn backend.app:app --reload --host 0.0.0.0 --port 8000
-```
-
-Open API docs at: [http://localhost:8000/docs](http://localhost:8000/docs)
-
-### 3. Frontend setup
-
-```bash
+```powershell
 cd frontend
 npm install
-npm run dev
+cd ..
 ```
 
-Open the app at: [http://localhost:5173](http://localhost:5173)
+### 3. Run Locally (Two Terminals)
+
+**Terminal 1 — Backend (run from the project root, not inside `backend/`):**
+```powershell
+backend\venv\Scripts\activate
+uvicorn backend.app:app --reload
+```
+API docs: `http://localhost:8000/docs`
+
+**Terminal 2 — Frontend:**
+```powershell
+cd frontend
+npm run dev
+```
+App URL: `http://localhost:5173`
+
+*(Demo login seeded automatically on startup: `demo@intellicode.ai` / `demo1234`.)*
 
 ---
 
-## 📁 Project Structure
+## Agentic Architecture (`backend/ai/`)
 
+The AI interviewer runs as a stateful LangGraph `StateGraph` rather than a prompt-only loop:
+
+```text
+START ─▶ evaluate_answer ─▶ decide ─┬─▶ ask_harder         ─▶ END
+                                    ├─▶ ask_easier_or_hint ─▶ END
+                                    ├─▶ ask_same           ─▶ END
+                                    ├─▶ switch_topic       ─▶ END
+                                    └─▶ finish             ─▶ END
 ```
+
+- `backend/ai/state.py` — `InterviewState` (`TypedDict`), difficulty normalization (`easy`/`medium`/`hard`), topic plans, and JSON round-trip helpers (`serialize_state`, `deserialize_state`).
+- `backend/ai/prompts.py` — Company DNA profiles, role contexts, topic pools, action-aware prompt builders, and rule-based fallbacks.
+- `backend/ai/resume_context.py` — Compact resume summary extractor (no vector DB) and resume-weighted topic planner.
+- `backend/ai/nodes.py` & `backend/ai/graph.py` — `evaluate_answer` (Gemini JSON + fallback), deterministic pure-Python `decide` policy, streaming-enabled question generation, and compiled `StateGraph`.
+- `backend/ai/service.py` — Shared `start_interview()`, `next_turn()`, and `end_interview()` entry points called identically by REST and WebSocket routes.
+- `backend/ai/metrics.py` — Per-turn latency, TTFT, score, difficulty, and action telemetry logger (JSONL + CSV).
+
+---
+
+## Project Structure
+
+```text
 ai_interview_platform/
 ├── backend/
-│   ├── app.py                   # FastAPI entrypoint (uvicorn backend.app:app)
-│   ├── core/                    # Config (.env loading), MongoDB/Beanie setup, Gemini client
-│   │   ├── config.py
-│   │   ├── database.py
-│   │   └── gemini_service.py
-│   ├── auth/                    # JWT handlers, Google OAuth, auth dependencies
-│   ├── models/                  # Beanie ODM documents & Pydantic schemas
-│   │   ├── documents.py
-│   │   └── schemas.py
-│   ├── routers/                 # FastAPI route handlers by domain
-│   ├── services/                # AI interview, resume, roadmap, job matching & PDF engines
+│   ├── ai/                      # LangGraph agentic interview package + pytest suite
+│   ├── auth/                    # JWT handlers, MongoDB token revocation, Google OAuth
+│   ├── core/                    # Config (.env), MongoDB/Beanie setup, Gemini client + streaming
 │   ├── data/                    # Static coding problems & interview question bank
-│   ├── requirements.txt         # Pinned Python dependencies
-│   └── templates/
-│       └── resume/              # Jinja2 HTML resume templates
+│   ├── models/                  # Beanie ODM documents & Pydantic schemas
+│   ├── routers/                 # FastAPI REST & WebSocket route handlers
+│   ├── services/                # Resume, roadmap, job matching, PDF & compatibility wrappers
+│   ├── templates/resume/        # Jinja2 HTML resume templates
+│   ├── app.py                   # FastAPI entrypoint (uvicorn backend.app:app)
+│   └── requirements.txt         # Pinned Python dependencies
 ├── frontend/
-│   ├── .env.example
-│   ├── package.json
-│   ├── tsconfig.json
-│   ├── vercel.json
-│   ├── vite.config.js
-│   ├── public/
-│   └── src/
-│       ├── components/
-│       ├── context/
-│       ├── pages/
-│       └── services/
-│           └── api.js
-├── scripts/                     # One-off database migration scripts
-├── tests/                       # Automated test suite
-├── runtime.txt
+│   ├── src/
+│   │   ├── components/          # Navbar, ProtectedRoute
+│   │   ├── context/             # AuthContext
+│   │   ├── pages/               # AIInterviewRoom (WS + REST fallback), Resume, Coding, Roadmap, etc.
+│   │   └── services/api.js      # Auth fetch + WebSocket URL/token helpers
+│   └── package.json
+├── scripts/                     # Migration & E2E verification scripts
+├── tests/                       # Repository architecture tests
 └── README.md
 ```
 
 ---
 
-## 🔗 Main API Endpoints
+## Main API Endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/auth/register` | Register a new user |
 | POST | `/auth/login` | Login and receive JWT tokens |
-| POST | `/resume/upload` | Upload a resume |
+| POST | `/auth/refresh` | Refresh access token |
+| POST | `/auth/logout` | Revoke refresh token (persisted in MongoDB) |
+| POST | `/ai-interview/start` | Start an agentic AI interview session |
+| POST | `/ai-interview/respond` | Submit an answer (REST fallback / agent turn) |
+| POST | `/ai-interview/end` | Finalize interview & return trajectory summary |
+| WS | `/ws/ai-interview/{session_id}` | Streaming interview WebSocket (first-message JWT auth) |
+| POST | `/resume/upload` | Upload a PDF resume |
 | POST | `/resume/{id}/analyze` | Analyze a resume with AI |
 | POST | `/resume/{id}/optimize` | Generate optimized resume content |
-| GET | `/resume/{id}/optimization/{opt_id}/pdf` | Download the optimized resume PDF |
-| POST | `/ai-interview/session/start` | Start an AI interview session |
+| GET | `/resume/{id}/optimization/{opt_id}/pdf` | Download optimized resume PDF |
 | GET | `/roadmap/generate` | Generate a personalized study roadmap |
 
 ---
 
+## Running Tests
 
+```powershell
+# Agent, graph, resume-context, REST & WebSocket tests
+backend\venv\Scripts\python.exe -m pytest backend/ai/tests -v
+
+# Repository structure & import integrity tests
+backend\venv\Scripts\python.exe -m unittest tests/test_architecture.py
+
+# Frontend production build
+cd frontend && npm run build
+```
 
 ---
 
-## 📄 License
+## License
 
 MIT License
-
-
-## ☁️ Deployment
-
-- Frontend deployed on Render Static Site
-- Backend deployed on Render Web Service
-- Database hosted on MongoDB Atlas
-- Authentication powered by Google OAuth

@@ -240,10 +240,22 @@ class SavedCompany(Document):
         indexes = ["user_id"]
 
 
+class RevokedToken(Document):
+    token: str
+    revoked_at: datetime = Field(default_factory=datetime.utcnow)
+    expires_at: Optional[datetime] = None
+
+    class Settings:
+        name = "revoked_tokens"
+        indexes = [
+            IndexModel([("token", ASCENDING)], unique=True),
+        ]
+
+
 __beanie_models__ = [
     User, Question, InterviewSession, SessionAnswer, CodingSubmission,
     AIInterviewSession, AIInterviewMessage, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
-    JobMatchReport, SavedCompany,
+    JobMatchReport, SavedCompany, RevokedToken,
 ]
 

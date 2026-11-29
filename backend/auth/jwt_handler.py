@@ -93,5 +93,45 @@ def verify_refresh_token(token: str) -> str:
 # ─── Blacklist ─────────────────────────────────────────────────────────────────
 
 def blacklist_refresh_token(token: str) -> None:
-    """Revoke a refresh token (logout)."""
+    """Revoke a refresh token in memory (sync helper)."""
     _blacklisted_refresh_tokens.add(token)
+
+
+async def revoke_refresh_token(token: str) -> None:
+    """Persist a revoked refresh token to MongoDB (with in-memory cache fallback)."""
+    _blacklisted_refresh_tokens.add(token)
+    try:
+        from backend.models.documents import RevokedToken
+
+        existing = await RevokedToken.find_one(RevokedToken.token == token)
+        if not existing:
+            exp_dt = None
+            try:
+                payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+                exp_ts = payload.get("exp")
+                if exp_ts is not None:
+                    exp_dt = datetime.fromtimestamp(exp_ts, tz=timezone.utc)
+            except JWTError:
+                pass
+            await RevokedToken(token=token, expires_at=exp_dt).insert()
+    except Exception:
+        # Fallback when DB is not initialized (e.g. unit tests)
+        pass
+
+
+async def verify_refresh_token_async(token: str) -> str:
+    """Decode refresh token and verify it is not revoked in memory or MongoDB."""
+    if token in _blacklisted_refresh_tokens:
+        raise HTTPException(status_code=401, detail="Refresh token has been revoked")
+    try:
+        from backend.models.documents import RevokedToken
+
+        revoked = await RevokedToken.find_one(RevokedToken.token == token)
+        if revoked:
+            _blacklisted_refresh_tokens.add(token)
+            raise HTTPException(status_code=401, detail="Refresh token has been revoked")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    return verify_refresh_token(token)
