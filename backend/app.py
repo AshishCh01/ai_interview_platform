@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from backend.core.database import init_db
+from backend.core.database import close_db, init_db
 from backend.core.gemini_service import close_gemini_client
 from backend.routers.auth_router import router as auth_router, hash_password
 from backend.models import User
@@ -51,6 +51,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await close_gemini_client()
+        await close_db()
 
 
 app = FastAPI(

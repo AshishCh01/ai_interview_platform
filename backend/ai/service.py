@@ -2,17 +2,15 @@
 
 import logging
 import time
+import uuid
 from typing import Any, Awaitable, Callable, Optional
 
-from backend.ai.graph import interview_graph
+from langgraph.types import Command
+
+from backend.ai.checkpointer import get_checkpointer
+from backend.ai.graph import get_interview_graph
 from backend.ai.metrics import MetricsLogger, TurnMetric
-from backend.ai.prompts import (
-    build_question_prompt,
-    build_system_prompt,
-    fallback_question,
-    get_company_profile,
-    get_topic_pool,
-)
+from backend.ai.prompts import get_company_profile, get_topic_pool
 from backend.ai.resume_context import (
     build_custom_skills_context,
     build_resume_aware_topics_plan,
@@ -20,15 +18,22 @@ from backend.ai.resume_context import (
 )
 from backend.ai.state import (
     InterviewState,
+    VALID_COMMANDS,
     create_initial_state,
     deserialize_state,
     normalize_experience_level,
     serialize_state,
 )
-from backend.core import gemini_service
 
 logger = logging.getLogger(__name__)
 default_metrics_logger = MetricsLogger()
+
+
+def _strip_interrupt(raw: dict[str, Any]) -> dict[str, Any]:
+    """Remove non-JSON-serializable LangGraph __interrupt__ metadata before state snapshots."""
+    cleaned = dict(raw)
+    cleaned.pop("__interrupt__", None)
+    return cleaned
 
 
 async def start_interview(
@@ -53,7 +58,7 @@ async def start_interview(
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> dict[str, Any]:
-    """Initialize InterviewState and generate the opening question."""
+    """Initialize InterviewState, enter the cyclic LangGraph, generate Q1, and pause at interrupt()."""
     t0 = time.perf_counter()
     norm_exp = normalize_experience_level(experience_level)
     profile = get_company_profile(target_company)
@@ -108,80 +113,48 @@ async def start_interview(
         transport=transport,
     )
 
-    question_text = ""
-    source = "fallback"
-    if gemini_service.HAS_GEMINI:
-        try:
-            system = build_system_prompt(
-                company=target_company,
-                role=target_role,
-                round_type=round_type,
-                difficulty=state["difficulty"],
-                resume_context=resume_context,
-                experience_level=state["experience_level"],
-                job_description=state.get("job_description"),
-                story_context=state.get("story_context"),
-            )
-            prompt = build_question_prompt(
-                round_type=round_type,
-                conversation_history=[],
-                question_num=1,
-                company=target_company,
-                role=target_role,
-                topic=state["topic"],
-                difficulty=state["difficulty"],
-                action="start",
-            )
-            question_text = await gemini_service.generate_text_response(prompt, system_instruction=system)
-            source = "gemini"
-        except Exception as exc:
-            logger.warning("Gemini start_interview failed, using fallback: %s", exc)
+    checkpointer = get_checkpointer()
+    if hasattr(checkpointer, "adelete_thread"):
+        await checkpointer.adelete_thread(str(session_id))
 
-    if not question_text:
-        fb = fallback_question(
-            round_type=round_type,
-            question_num=1,
-            target_company=target_company,
-            topic=state["topic"],
-            action="start",
-            difficulty=state["difficulty"],
-            resume_context=resume_context,
-        )
-        question_text = fb["question"]
-        source = "fallback"
+    graph = get_interview_graph()
+    run_config = {"configurable": {"thread_id": str(session_id)}}
+    updated_raw: dict[str, Any] = await graph.ainvoke(state, config=run_config)
+    updated = _strip_interrupt(updated_raw)
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-    state["current_question"] = question_text
-    state["next_question"] = question_text
-    state["question_source"] = source
-    state["asked_per_topic"] = {state["topic"]: 1}
-    state["metrics"] = {"gen_latency_ms": latency_ms}
+    metrics_dict = dict(updated.get("metrics") or {})
+    metrics_dict.setdefault("gen_latency_ms", latency_ms)
+    updated["metrics"] = metrics_dict
+
+    question_text = updated.get("current_question", "")
+    source = updated.get("question_source", "fallback")
 
     return {
         "session_id": session_id,
         "round_type": round_type,
         "question": question_text,
-        "question_number": 1,
-        "topic": state["topic"],
-        "difficulty": state["difficulty"],
-        "action": "start",
-        "action_reason": state["action_reason"],
+        "question_number": int(updated.get("question_num") or 1),
+        "topic": updated.get("topic", state["topic"]),
+        "difficulty": updated.get("difficulty", state["difficulty"]),
+        "action": updated.get("action", "start"),
+        "action_reason": updated.get("action_reason", state["action_reason"]),
         "streak": {"good": 0, "weak": 0},
         "has_resume": bool(resume_context),
-        "has_job_description": bool(state.get("job_description")),
+        "has_job_description": bool(updated.get("job_description")),
         "resume_source": resolved_source,
-        "experience_level": state["experience_level"],
+        "experience_level": updated.get("experience_level", state["experience_level"]),
         "source": source,
-        "mode": state["mode"],
-        "duration_mins": state.get("duration_mins"),
-        "deadline_ts": state.get("deadline_ts"),
-        "state": serialize_state(state),
+        "mode": updated.get("mode", state["mode"]),
+        "duration_mins": updated.get("duration_mins"),
+        "deadline_ts": updated.get("deadline_ts"),
+        "state": serialize_state(updated),
     }
 
 
 async def next_turn(
-    state: InterviewState | dict[str, Any],
-    answer: str,
+    state: Optional[InterviewState | dict[str, Any]] = None,
+    answer: str = "",
     transport: str = "rest",
     force_end: bool = False,
     metrics_logger: Optional[MetricsLogger] = None,
@@ -190,27 +163,106 @@ async def next_turn(
     code_snapshot: Optional[str] = None,
     code_language: Optional[str] = None,
     diagram_snapshot: Optional[dict[str, Any]] = None,
+    session_id: Optional[str] = None,
+    command: str = "answer",
 ) -> dict[str, Any]:
-    """Run one LangGraph agent turn: evaluate answer -> decide -> generate next question or finish."""
+    """Resume the checkpointed LangGraph turn via Command(resume=...) or seed legacy sessions."""
     t0 = time.perf_counter()
-    restored = deserialize_state(dict(state))
-    turn_input: InterviewState = {
-        **restored,
-        "last_answer": answer,
+    norm_cmd = (command or "answer").strip().lower()
+    if norm_cmd not in VALID_COMMANDS:
+        raise ValueError(f"Unsupported command: {command}")
+
+    tid = str(session_id or (state or {}).get("session_id") or "")
+    if not tid:
+        tid = uuid.uuid4().hex
+
+    graph = get_interview_graph()
+    base_config = {"configurable": {"thread_id": tid}}
+    snapshot = await graph.aget_state(base_config)
+
+    pre_turn_qnum = 1
+    if snapshot and snapshot.values:
+        pre_turn_qnum = int(snapshot.values.get("question_num") or 1)
+    elif state:
+        pre_turn_qnum = int(state.get("question_num") or 1)
+
+    if not snapshot or not snapshot.next:
+        if state is None:
+            raise ValueError("No active checkpoint or state found for session")
+        restored = deserialize_state(dict(state))
+        restored["session_id"] = tid
+        await graph.ainvoke(restored, config=base_config)
+
+    resume_payload: dict[str, Any] = {
+        "command": norm_cmd,
+        "answer": answer,
         "force_end": force_end,
         "transport": transport,
-        "metrics": {},
     }
     if code_snapshot is not None:
-        turn_input["code_snapshot"] = str(code_snapshot)[:4000]
+        resume_payload["code_snapshot"] = str(code_snapshot)[:4000]
     if code_language is not None:
-        turn_input["code_language"] = str(code_language)[:30]
+        resume_payload["code_language"] = str(code_language)[:30]
     if diagram_snapshot is not None:
-        turn_input["diagram_snapshot"] = diagram_snapshot
+        resume_payload["diagram_snapshot"] = diagram_snapshot
 
-    run_config = {"configurable": {"on_event": on_event, "stream": stream}} if (on_event or stream) else None
-    updated: InterviewState = await interview_graph.ainvoke(turn_input, config=run_config)
+    configurable: dict[str, Any] = {"thread_id": tid}
+    if on_event is not None:
+        configurable["on_event"] = on_event
+    if stream:
+        configurable["stream"] = True
+
+    updated_raw: dict[str, Any] = await graph.ainvoke(
+        Command(resume=resume_payload),
+        config={"configurable": configurable},
+    )
+    updated = _strip_interrupt(updated_raw)
     total_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    if norm_cmd == "hint":
+        return {
+            "command": "hint",
+            "hint": updated.get("last_hint", ""),
+            "hints_used": int(updated.get("hints_used") or 0),
+            "question_number": int(updated.get("question_num") or pre_turn_qnum),
+            "topic": updated.get("topic", ""),
+            "difficulty": updated.get("difficulty", "medium"),
+            "action": "hint",
+            "action_reason": updated.get("action_reason", ""),
+            "should_end": False,
+            "state": serialize_state(updated),
+        }
+
+    if norm_cmd == "skip_topic":
+        return {
+            "command": "skip_topic",
+            "next_question": updated.get("next_question", ""),
+            "question_number": int(updated.get("question_num") or pre_turn_qnum),
+            "topic": updated.get("topic", ""),
+            "difficulty": updated.get("difficulty", "medium"),
+            "action": updated.get("action", "switch_topic"),
+            "action_reason": updated.get("action_reason", ""),
+            "streak": {
+                "good": updated.get("good_streak", 0),
+                "weak": updated.get("weak_streak", 0),
+            },
+            "source": updated.get("question_source", "fallback"),
+            "should_end": False,
+            "state": serialize_state(updated),
+        }
+
+    if norm_cmd == "pause":
+        return {
+            "command": "pause",
+            "paused": True,
+            "question_number": int(updated.get("question_num") or pre_turn_qnum),
+            "topic": updated.get("topic", ""),
+            "difficulty": updated.get("difficulty", "medium"),
+            "action": "pause",
+            "action_reason": updated.get("action_reason", "Interview paused by candidate"),
+            "should_end": False,
+            "state": serialize_state(updated),
+        }
 
     evaluation = updated.get("last_evaluation") or {}
     metrics_dict = dict(updated.get("metrics") or {})
@@ -220,8 +272,8 @@ async def next_turn(
     active_logger = metrics_logger if metrics_logger is not None else default_metrics_logger
     active_logger.log(
         TurnMetric(
-            session_id=str(updated.get("session_id", "")),
-            turn=int(restored.get("question_num") or 1),
+            session_id=str(updated.get("session_id", tid)),
+            turn=pre_turn_qnum,
             transport=transport,
             round_type=str(updated.get("round_type", "technical")),
             company=updated.get("target_company"),
@@ -239,6 +291,7 @@ async def next_turn(
     )
 
     return {
+        "command": "answer",
         "score": evaluation.get("score", 0),
         "feedback": evaluation.get("feedback", ""),
         "strengths": evaluation.get("strengths", []),
@@ -263,6 +316,50 @@ async def next_turn(
         "metrics": metrics_dict,
         "state": serialize_state(updated),
     }
+
+
+async def get_checkpoint_state(session_id: str) -> Optional[dict[str, Any]]:
+    """Load the latest persisted InterviewState from LangGraph checkpoints for session_id."""
+    if not session_id:
+        return None
+    graph = get_interview_graph()
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
+    if snapshot and snapshot.values:
+        return serialize_state(_strip_interrupt(dict(snapshot.values)))
+    return None
+
+
+async def get_session_checkpoints(session_id: str, limit: int = 25) -> list[dict[str, Any]]:
+    """Return chronological checkpoint snapshots for inspection or replay."""
+    if not session_id:
+        return []
+    graph = get_interview_graph()
+    config = {"configurable": {"thread_id": str(session_id)}}
+    items: list[dict[str, Any]] = []
+    async for snap in graph.aget_state_history(config, limit=limit):
+        values = dict(snap.values or {})
+        cfg = snap.config.get("configurable") or {}
+        parent_cfg = (snap.parent_config.get("configurable") or {}) if snap.parent_config else {}
+        meta = dict(snap.metadata or {})
+        items.append(
+            {
+                "checkpoint_id": cfg.get("checkpoint_id"),
+                "parent_checkpoint_id": parent_cfg.get("checkpoint_id"),
+                "next": list(snap.next or ()),
+                "created_at": snap.created_at,
+                "step": meta.get("step"),
+                "source": meta.get("source"),
+                "question_num": values.get("question_num"),
+                "topic": values.get("topic"),
+                "difficulty": values.get("difficulty"),
+                "action": values.get("action"),
+                "last_score": values.get("last_score"),
+                "should_end": bool(values.get("should_end", False)),
+                "paused": bool(values.get("paused", False)),
+                "hints_used": int(values.get("hints_used") or 0),
+            }
+        )
+    return items
 
 
 def end_interview(state: Optional[InterviewState | dict[str, Any]]) -> dict[str, Any]:

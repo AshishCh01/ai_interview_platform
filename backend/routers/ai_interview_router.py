@@ -6,13 +6,13 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Literal, Optional
-from weakref import WeakValueDictionary
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from backend.ai import service as ai_service
+from backend.ai.locks import SessionLockTimeoutError, get_session_lock as _get_session_lock
 from backend.ai.prompts import build_scoring_prompt, fallback_score, get_company_profile, get_topic_pool
 from backend.ai.resume_context import build_custom_skills_context
 from backend.ai.state import create_initial_state
@@ -28,15 +28,6 @@ router = APIRouter(prefix="/ai-interview", tags=["AI Interview"])
 ws_router = APIRouter(tags=["AI Interview WebSocket"])
 
 VALID_ROUND_TYPES = ("hr", "technical", "behavioral", "dsa", "system_design", "resume_grill")
-_session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-
-
-def _get_session_lock(session_id: str) -> asyncio.Lock:
-    lock = _session_locks.get(session_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _session_locks[session_id] = lock
-    return lock
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -58,8 +49,17 @@ class StartRequest(BaseModel):
 
 class RespondRequest(BaseModel):
     session_id: str
-    answer: str
+    answer: str = ""
+    command: Literal["answer", "hint", "skip_topic", "pause"] = "answer"
     delivery_metrics: Optional[dict[str, Any]] = None
+    code_snapshot: Optional[str] = Field(default=None, max_length=8000)
+    code_language: Optional[str] = Field(default=None, max_length=30)
+    diagram_snapshot: Optional[dict[str, Any]] = None
+
+
+class CommandRequest(BaseModel):
+    session_id: str
+    command: Literal["hint", "skip_topic", "pause"]
     code_snapshot: Optional[str] = Field(default=None, max_length=8000)
     code_language: Optional[str] = Field(default=None, max_length=30)
     diagram_snapshot: Optional[dict[str, Any]] = None
@@ -207,7 +207,11 @@ async def _process_answer_turn(
     if not last_q:
         raise ValueError("No question to answer")
 
-    state = session.agent_state or _reconstruct_state_from_session(session, last_q.content)
+    state = (
+        session.agent_state
+        or await ai_service.get_checkpoint_state(str(session.id))
+        or _reconstruct_state_from_session(session, last_q.content)
+    )
     topic_answered = state.get("topic") or session.current_topic
     diff_answered = state.get("difficulty") or session.difficulty
 
@@ -220,6 +224,8 @@ async def _process_answer_turn(
         code_snapshot=code_snapshot,
         code_language=code_language,
         diagram_snapshot=diagram_snapshot,
+        session_id=str(session.id),
+        command="answer",
     )
 
     clean_delivery = _sanitize_delivery_metrics(delivery_metrics)
@@ -275,6 +281,64 @@ async def _process_answer_turn(
     }
 
 
+async def _process_command_turn(
+    session: AIInterviewSession,
+    command: Literal["hint", "skip_topic", "pause"],
+    transport: str = "rest",
+    on_event: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+    stream: bool = False,
+    code_snapshot: Optional[str] = None,
+    code_language: Optional[str] = None,
+    diagram_snapshot: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Handle mid-turn candidate commands ('hint', 'skip_topic', 'pause') via LangGraph interrupt()."""
+    last_q = await AIInterviewMessage.find(
+        AIInterviewMessage.session_id == str(session.id),
+        AIInterviewMessage.role == "interviewer",
+    ).sort(-AIInterviewMessage.created_at).first_or_none()
+
+    if not last_q:
+        raise ValueError("No active question for command")
+
+    state = (
+        session.agent_state
+        or await ai_service.get_checkpoint_state(str(session.id))
+        or _reconstruct_state_from_session(session, last_q.content)
+    )
+
+    result = await ai_service.next_turn(
+        state=state,
+        answer="",
+        transport=transport,
+        on_event=on_event,
+        stream=stream,
+        code_snapshot=code_snapshot,
+        code_language=code_language,
+        diagram_snapshot=diagram_snapshot,
+        session_id=str(session.id),
+        command=command,
+    )
+
+    if command == "skip_topic" and result.get("next_question"):
+        next_msg = AIInterviewMessage(
+            session_id=str(session.id),
+            role="interviewer",
+            content=result["next_question"],
+            topic=result["topic"],
+            difficulty=result["difficulty"],
+            action=result["action"],
+        )
+        await next_msg.insert()
+        session.current_topic = result["topic"]
+        session.difficulty = result["difficulty"]
+
+    session.agent_state = result["state"]
+    await session.save()
+
+    payload = {k: v for k, v in result.items() if k != "state"}
+    return payload
+
+
 async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]:
     """Read session answers and trajectory without mutating active session status."""
     answers = await AIInterviewMessage.find(
@@ -312,8 +376,8 @@ async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]
             }
         )
 
-    trajectory = ai_service.end_interview(session.agent_state)
-    agent_state = session.agent_state or {}
+    agent_state = session.agent_state or await ai_service.get_checkpoint_state(str(session.id)) or {}
+    trajectory = ai_service.end_interview(agent_state)
     delivery_summary = _compute_delivery_summary(answers, float(avg or 0))
     story_context = agent_state.get("story_context") or []
     covered_competencies: list[str] = []
@@ -514,28 +578,82 @@ async def respond(
     current_user: User = Depends(get_current_user),
 ):
     lock = _get_session_lock(payload.session_id)
-    async with lock:
-        session = await _get_session_for_user(payload.session_id, str(current_user.id))
-        if session.status != "active":
-            raise HTTPException(400, "Session already completed")
+    try:
+        async with lock:
+            session = await _get_session_for_user(payload.session_id, str(current_user.id))
+            if session.status != "active":
+                raise HTTPException(400, "Session already completed")
 
-        try:
-            turn = await _process_answer_turn(
-                session,
-                payload.answer,
-                transport="rest",
-                stream=False,
-                delivery_metrics=payload.delivery_metrics,
-                code_snapshot=payload.code_snapshot,
-                code_language=payload.code_language,
-                diagram_snapshot=payload.diagram_snapshot,
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            try:
+                if payload.command != "answer":
+                    return await _process_command_turn(
+                        session,
+                        payload.command,
+                        transport="rest",
+                        stream=False,
+                        code_snapshot=payload.code_snapshot,
+                        code_language=payload.code_language,
+                        diagram_snapshot=payload.diagram_snapshot,
+                    )
 
-        if turn["should_end"]:
-            turn["summary"] = await _finalize_session(session)
-        return turn
+                turn = await _process_answer_turn(
+                    session,
+                    payload.answer,
+                    transport="rest",
+                    stream=False,
+                    delivery_metrics=payload.delivery_metrics,
+                    code_snapshot=payload.code_snapshot,
+                    code_language=payload.code_language,
+                    diagram_snapshot=payload.diagram_snapshot,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+
+            if turn["should_end"]:
+                turn["summary"] = await _finalize_session(session)
+            return turn
+    except SessionLockTimeoutError:
+        raise HTTPException(409, "Previous turn is still being processed")
+
+
+@router.post("/command")
+async def session_command(
+    payload: CommandRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Execute a mid-turn command ('hint', 'skip_topic', 'pause') against the active LangGraph checkpoint."""
+    lock = _get_session_lock(payload.session_id)
+    try:
+        async with lock:
+            session = await _get_session_for_user(payload.session_id, str(current_user.id))
+            if session.status != "active":
+                raise HTTPException(400, "Session already completed")
+            try:
+                return await _process_command_turn(
+                    session,
+                    payload.command,
+                    transport="rest",
+                    stream=False,
+                    code_snapshot=payload.code_snapshot,
+                    code_language=payload.code_language,
+                    diagram_snapshot=payload.diagram_snapshot,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+    except SessionLockTimeoutError:
+        raise HTTPException(409, "Previous turn is still being processed")
+
+
+@router.get("/sessions/{session_id}/checkpoints")
+async def get_session_checkpoints_endpoint(
+    session_id: str,
+    limit: int = Query(default=25, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+):
+    """Inspect LangGraph checkpoint snapshots / replay history for an interview session."""
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    checkpoints = await ai_service.get_session_checkpoints(str(session.id), limit=limit)
+    return {"session_id": str(session.id), "checkpoints": checkpoints}
 
 
 @router.post("/end")
@@ -855,7 +973,7 @@ async def _build_session_snapshot(session: AIInterviewSession) -> dict[str, Any]
                 }
             )
 
-    agent_state = session.agent_state or {}
+    agent_state = session.agent_state or await ai_service.get_checkpoint_state(str(session.id)) or {}
     ctx = agent_state.get("resume_context")
     if isinstance(ctx, dict) and (ctx.get("projects") or ctx.get("experience") or ctx.get("summary")):
         inferred_source = "resume"
@@ -950,15 +1068,15 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                 )
                 continue
 
-            if msg_type == "answer":
+            if msg_type in ("answer", "command", "hint", "skip_topic", "pause"):
                 lock = _get_session_lock(session_id)
-                if lock.locked():
+                if not await lock.try_acquire():
                     await websocket.send_json(
                         {"type": "error", "code": "in_progress", "message": "Previous answer is still being processed"}
                     )
                     continue
 
-                async with lock:
+                try:
                     # Reload session from DB so state is always fresh across reconnects/REST fallback
                     fresh_session = await AIInterviewSession.find_one(
                         AIInterviewSession.id == session_obj_id,
@@ -973,11 +1091,6 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": "Session already completed"})
                         continue
 
-                    answer_text = str(msg.get("answer") or "").strip()
-                    if not answer_text:
-                        await websocket.send_json({"type": "error", "message": "Answer cannot be empty"})
-                        continue
-
                     ws_open = True
 
                     async def safe_send_event(event: dict[str, Any]) -> None:
@@ -989,6 +1102,54 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                         except Exception:
                             ws_open = False
 
+                    code_snap = str(msg.get("code_snapshot")) if msg.get("code_snapshot") is not None else None
+                    code_lang = str(msg.get("code_language")) if msg.get("code_language") is not None else None
+                    diagram_snap = msg.get("diagram_snapshot") if isinstance(msg.get("diagram_snapshot"), dict) else None
+
+                    if msg_type != "answer":
+                        cmd = str(msg.get("command") or msg_type).strip().lower()
+                        if cmd not in ("hint", "skip_topic", "pause"):
+                            await safe_send_event({"type": "error", "message": f"Unsupported command: {cmd}"})
+                            continue
+                        try:
+                            cmd_res = await _process_command_turn(
+                                session=session,
+                                command=cmd,  # type: ignore[arg-type]
+                                transport="ws",
+                                on_event=safe_send_event,
+                                stream=(cmd == "skip_topic"),
+                                code_snapshot=code_snap,
+                                code_language=code_lang,
+                                diagram_snapshot=diagram_snap,
+                            )
+                        except Exception as exc:
+                            logger.exception("WebSocket command error for session %s", session_id)
+                            await safe_send_event({"type": "error", "message": str(exc)})
+                            continue
+
+                        if cmd == "skip_topic":
+                            await safe_send_event(
+                                {
+                                    "type": "question_done",
+                                    "command": "skip_topic",
+                                    "question": cmd_res.get("next_question", ""),
+                                    "question_number": cmd_res.get("question_number"),
+                                    "topic": cmd_res.get("topic"),
+                                    "difficulty": cmd_res.get("difficulty"),
+                                    "action": cmd_res.get("action"),
+                                    "action_reason": cmd_res.get("action_reason"),
+                                    "streak": cmd_res.get("streak"),
+                                    "source": cmd_res.get("source"),
+                                    "should_end": False,
+                                }
+                            )
+                        continue
+
+                    answer_text = str(msg.get("answer") or "").strip()
+                    if not answer_text:
+                        await websocket.send_json({"type": "error", "message": "Answer cannot be empty"})
+                        continue
+
                     try:
                         turn = await _process_answer_turn(
                             session=session,
@@ -997,9 +1158,9 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                             on_event=safe_send_event,
                             stream=True,
                             delivery_metrics=msg.get("delivery_metrics") if isinstance(msg.get("delivery_metrics"), dict) else None,
-                            code_snapshot=str(msg.get("code_snapshot")) if msg.get("code_snapshot") is not None else None,
-                            code_language=str(msg.get("code_language")) if msg.get("code_language") is not None else None,
-                            diagram_snapshot=msg.get("diagram_snapshot") if isinstance(msg.get("diagram_snapshot"), dict) else None,
+                            code_snapshot=code_snap,
+                            code_language=code_lang,
+                            diagram_snapshot=diagram_snap,
                         )
                     except Exception as exc:
                         logger.exception("WebSocket turn error for session %s", session_id)
@@ -1038,6 +1199,8 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
                                 "should_end": False,
                             }
                         )
+                finally:
+                    await lock.arelease()
                 continue
 
             await websocket.send_json({"type": "error", "message": f"Unsupported message type: {msg_type}"})

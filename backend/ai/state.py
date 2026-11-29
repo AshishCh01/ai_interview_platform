@@ -6,6 +6,7 @@ from typing import Any, Optional, TypedDict
 
 DIFFICULTY_LEVELS: tuple[str, ...] = ("easy", "medium", "hard")
 EXPERIENCE_LEVELS: tuple[str, ...] = ("student_intern", "fresher", "mid", "senior")
+VALID_COMMANDS: tuple[str, ...] = ("answer", "hint", "skip_topic", "pause")
 
 _EXPERIENCE_ALIASES: dict[str, str] = {
     "student_intern": "student_intern",
@@ -108,6 +109,10 @@ class InterviewState(TypedDict, total=False):
     code_language: Optional[str]
     diagram_snapshot: Optional[dict[str, Any]]
     experience_level: str
+    command: str
+    last_hint: Optional[str]
+    hints_used: int
+    paused: bool
     force_end: bool
     should_end: bool
     transport: str
@@ -226,6 +231,10 @@ def create_initial_state(
         code_language=None,
         diagram_snapshot=None,
         experience_level=norm_exp,
+        command="answer",
+        last_hint=None,
+        hints_used=0,
+        paused=False,
         force_end=False,
         should_end=False,
         transport=transport,
@@ -264,6 +273,10 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     data.setdefault("code_snapshot", None)
     data.setdefault("code_language", None)
     data.setdefault("diagram_snapshot", None)
+    data.setdefault("command", "answer")
+    data.setdefault("last_hint", None)
+    data.setdefault("hints_used", 0)
+    data.setdefault("paused", False)
     data.setdefault("force_end", False)
     data.setdefault("should_end", False)
     data.setdefault("metrics", {})
