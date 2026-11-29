@@ -27,6 +27,8 @@ import {
   ChevronDown,
   ChevronUp,
   Activity,
+  Lightbulb,
+  SkipForward,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -80,7 +82,7 @@ const EXPERIENCE_LABELS: Record<string, string> = {
 const MAX_WS_RECONNECTS = 3;
 
 interface TranscriptMessage {
-  role: 'ai' | 'user' | 'feedback';
+  role: 'ai' | 'user' | 'feedback' | 'hint';
   content?: string;
   qNum?: number;
   topic?: string;
@@ -247,6 +249,7 @@ export default function AIInterviewRoom() {
   const finishedRef = useRef(false);
   const unmountedRef = useRef(false);
   const streamingRef = useRef(false);
+  const pendingCommandRef = useRef<'hint' | 'skip_topic' | null>(null);
   const qNumRef = useRef(0);
 
   useEffect(() => {
@@ -434,6 +437,24 @@ export default function AIInterviewRoom() {
           return;
         }
 
+        if (ev.type === 'hint') {
+          pendingCommandRef.current = null;
+          setLoading(false);
+          setStatusText('');
+          setLastAction('hint');
+          setAgentNote(`Hint provided on ${ev.topic || 'current topic'}`);
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: 'hint',
+              content: ev.hint,
+              qNum: ev.question_number || qNumRef.current,
+              topic: ev.topic,
+            },
+          ]);
+          return;
+        }
+
         if (ev.type === 'token') {
           const chunk = ev.token || '';
           if (!chunk) return;
@@ -446,12 +467,16 @@ export default function AIInterviewRoom() {
               return updated;
             }
             streamingRef.current = true;
+            const streamQNum =
+              pendingCommandRef.current === 'skip_topic'
+                ? qNumRef.current
+                : qNumRef.current + 1;
             return [
               ...prev,
               {
                 role: 'ai',
                 content: chunk,
-                qNum: qNumRef.current + 1,
+                qNum: streamQNum,
                 streaming: true,
               },
             ];
@@ -460,6 +485,7 @@ export default function AIInterviewRoom() {
         }
 
         if (ev.type === 'question_done') {
+          pendingCommandRef.current = null;
           setLoading(false);
           setStatusText('');
           streamingRef.current = false;
@@ -522,6 +548,7 @@ export default function AIInterviewRoom() {
               return;
             }
           }
+          pendingCommandRef.current = null;
           setErrorMsg(ev.message || 'WebSocket error occurred.');
           setLoading(false);
           setStatusText('');
@@ -790,6 +817,91 @@ export default function AIInterviewRoom() {
     }
 
     await submitViaRest(answerText, attachments);
+  };
+
+  const sendCommand = async (command: 'hint' | 'skip_topic') => {
+    if (loading || !sessionId || finished) return;
+    window.speechSynthesis?.cancel();
+    setErrorMsg('');
+    setLoading(true);
+    streamingRef.current = false;
+    pendingCommandRef.current = command;
+    setStatusText(command === 'hint' ? 'Generating targeted hint…' : 'Switching to next topic…');
+
+    const attachments = buildTurnAttachments();
+    const ws = wsRef.current;
+    if (!forceRest && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'command',
+            command,
+            ...(attachments.code_snapshot ? { code_snapshot: attachments.code_snapshot } : {}),
+            ...(attachments.code_language ? { code_language: attachments.code_language } : {}),
+            ...(attachments.diagram_snapshot ? { diagram_snapshot: attachments.diagram_snapshot } : {}),
+          }),
+        );
+        return;
+      } catch {
+        setWsStatus('rest_fallback');
+      }
+    }
+
+    try {
+      const res = await authFetch('/ai-interview/command', {
+        method: 'POST',
+        body: JSON.stringify({
+          session_id: sessionId,
+          command,
+          ...(attachments.code_snapshot ? { code_snapshot: attachments.code_snapshot } : {}),
+          ...(attachments.code_language ? { code_language: attachments.code_language } : {}),
+          ...(attachments.diagram_snapshot ? { diagram_snapshot: attachments.diagram_snapshot } : {}),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Command failed (${res.status})`);
+      }
+      const data = await res.json();
+      if (command === 'hint') {
+        setLastAction('hint');
+        setAgentNote(`Hint provided on ${data.topic || currentTopic || 'current topic'}`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'hint',
+            content: data.hint,
+            qNum: data.question_number || qNum,
+            topic: data.topic,
+          },
+        ]);
+      } else {
+        if (data.topic) setCurrentTopic(data.topic);
+        if (data.difficulty) setCurrentDifficulty(data.difficulty);
+        if (data.action) setLastAction(data.action);
+        if (data.action_reason) setAgentNote(data.action_reason);
+        if (data.streak) setStreak(data.streak);
+        const nextNum = data.question_number || qNum;
+        setQNum(nextNum);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'ai',
+            content: data.next_question,
+            qNum: nextNum,
+            topic: data.topic,
+            difficulty: data.difficulty,
+          },
+        ]);
+        speak(data.next_question);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to execute command.');
+    } finally {
+      pendingCommandRef.current = null;
+      setLoading(false);
+      setStatusText('');
+    }
   };
 
   const endEarly = async () => {
@@ -1332,6 +1444,21 @@ export default function AIInterviewRoom() {
                   );
                 }
 
+                if (m.role === 'hint') {
+                  return (
+                    <div
+                      key={i}
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-foreground space-y-1"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+                        <Lightbulb className="size-3.5" />
+                        <span>Interviewer Hint{m.topic ? ` · ${m.topic}` : ''}</span>
+                      </div>
+                      <p className="leading-relaxed text-foreground/90">{m.content}</p>
+                    </div>
+                  );
+                }
+
                 return null;
               })}
 
@@ -1351,6 +1478,36 @@ export default function AIInterviewRoom() {
                   <span>{speech.errorMsg}</span>
                 </div>
               )}
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={loading || !sessionId}
+                    onClick={() => sendCommand('hint')}
+                    title="Get a 1-sentence hint without affecting your score or question count"
+                  >
+                    <Lightbulb className="size-3.5 text-amber-500" />
+                    Request Hint
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={loading || !sessionId}
+                    onClick={() => sendCommand('skip_topic')}
+                    title="Switch cleanly to the next topic in your interview plan"
+                  >
+                    <SkipForward className="size-3.5" />
+                    Skip Topic
+                  </Button>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  Hints &amp; topic skips keep your question count intact
+                </span>
+              </div>
 
               <div className="flex items-end gap-2">
                 <Button

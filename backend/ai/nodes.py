@@ -5,6 +5,7 @@ import time
 from typing import Any, Awaitable, Callable, Optional
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import interrupt
 
 from backend.ai.prompts import (
     build_question_prompt,
@@ -12,8 +13,9 @@ from backend.ai.prompts import (
     build_system_prompt,
     fallback_question,
     fallback_score,
+    get_topic_pool,
 )
-from backend.ai.state import InterviewState, normalize_difficulty, step_difficulty
+from backend.ai.state import InterviewState, VALID_COMMANDS, normalize_difficulty, step_difficulty
 from backend.core import gemini_service
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,8 @@ async def _emit(on_event: Optional[EventCallback], payload: dict[str, Any]) -> N
 async def _generate_next_question(
     state: InterviewState,
     config: Optional[RunnableConfig] = None,
+    *,
+    advance_question_num: bool = True,
 ) -> dict[str, Any]:
     """Shared question generator used by action nodes (with Gemini streaming + fallback)."""
     on_event, should_stream = _get_callbacks(config)
@@ -49,7 +53,7 @@ async def _generate_next_question(
     difficulty = state.get("difficulty", "medium")
     action = state.get("action", "ask_same")
     action_reason = state.get("action_reason", "")
-    next_q_num = int(state.get("question_num") or 1) + 1
+    next_q_num = int(state.get("question_num") or 1) + (1 if advance_question_num else 0)
     history = list(state.get("history") or [])
     resume_context = state.get("resume_context")
     job_description = state.get("job_description")
@@ -110,7 +114,7 @@ async def _generate_next_question(
     if not question_text:
         fb = fallback_question(
             round_type=round_type,
-            question_num=next_q_num,
+            question_num=next_q_num if advance_question_num else next_q_num + 1,
             target_company=company,
             topic=topic,
             action=action,
@@ -125,10 +129,11 @@ async def _generate_next_question(
     asked[topic] = asked.get(topic, 0) + 1
 
     diff_history = list(state.get("difficulty_history") or [])
-    diff_history.append(difficulty)
+    if advance_question_num:
+        diff_history.append(difficulty)
 
     action_history = list(state.get("action_history") or [])
-    action_history.append(action)
+    action_history.append(action if advance_question_num else "skip_topic")
 
     metrics = dict(state.get("metrics") or {})
     metrics["gen_latency_ms"] = gen_latency_ms
@@ -144,7 +149,297 @@ async def _generate_next_question(
         "next_question": question_text,
         "question_source": source,
         "should_end": False,
+        "paused": False,
         "metrics": metrics,
+    }
+
+
+async def ask_opening(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Generate Question #1 on graph entry (no-op if current_question is already populated)."""
+    if state.get("current_question"):
+        return {"should_end": False, "paused": False}
+
+    t0 = time.perf_counter()
+    round_type = state.get("round_type", "technical")
+    company = state.get("target_company")
+    role = state.get("target_role")
+    topic = state.get("topic", "general engineering")
+    difficulty = state.get("difficulty", "medium")
+    resume_context = state.get("resume_context")
+    job_description = state.get("job_description")
+    experience_level = state.get("experience_level", "fresher")
+
+    question_text = ""
+    source = "fallback"
+    if gemini_service.HAS_GEMINI:
+        try:
+            system = build_system_prompt(
+                company=company,
+                role=role,
+                round_type=round_type,
+                difficulty=difficulty,
+                resume_context=resume_context,
+                experience_level=experience_level,
+                job_description=job_description,
+                story_context=state.get("story_context"),
+            )
+            prompt = build_question_prompt(
+                round_type=round_type,
+                conversation_history=[],
+                question_num=1,
+                company=company,
+                role=role,
+                topic=topic,
+                difficulty=difficulty,
+                action="start",
+            )
+            question_text = await gemini_service.generate_text_response(prompt, system_instruction=system)
+            source = "gemini"
+        except Exception as exc:
+            logger.warning("Gemini ask_opening failed, using fallback: %s", exc)
+
+    if not question_text:
+        fb = fallback_question(
+            round_type=round_type,
+            question_num=1,
+            target_company=company,
+            topic=topic,
+            action="start",
+            difficulty=difficulty,
+            resume_context=resume_context,
+        )
+        question_text = fb["question"]
+        source = "fallback"
+
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "question_num": 1,
+        "current_question": question_text,
+        "next_question": question_text,
+        "question_source": source,
+        "asked_per_topic": {topic: 1},
+        "action": "start",
+        "action_reason": state.get("action_reason") or "Opening question",
+        "should_end": False,
+        "paused": False,
+        "metrics": {"gen_latency_ms": latency_ms},
+    }
+
+
+def wait_for_answer(state: InterviewState) -> dict[str, Any]:
+    """Pause graph execution via LangGraph interrupt() until candidate resumes with an answer or command."""
+    payload = interrupt(
+        {
+            "question": state.get("current_question", ""),
+            "question_number": int(state.get("question_num") or 1),
+            "topic": state.get("topic", ""),
+            "difficulty": state.get("difficulty", "medium"),
+        }
+    )
+
+    if isinstance(payload, dict):
+        cmd = str(payload.get("command") or "answer").strip().lower()
+        if cmd not in VALID_COMMANDS:
+            cmd = "answer"
+        updates: dict[str, Any] = {
+            "command": cmd,
+            "paused": cmd == "pause",
+            "metrics": {},
+            "transport": str(payload.get("transport") or state.get("transport", "rest")),
+        }
+        if cmd == "answer":
+            updates["last_answer"] = str(payload.get("answer") or "")
+            updates["force_end"] = bool(payload.get("force_end", False))
+        if payload.get("code_snapshot") is not None:
+            updates["code_snapshot"] = str(payload["code_snapshot"])[:4000]
+        if payload.get("code_language") is not None:
+            updates["code_language"] = str(payload["code_language"])[:30]
+        if payload.get("diagram_snapshot") is not None:
+            updates["diagram_snapshot"] = payload["diagram_snapshot"]
+        return updates
+
+    return {
+        "command": "answer",
+        "paused": False,
+        "last_answer": str(payload or ""),
+        "force_end": False,
+        "metrics": {},
+    }
+
+
+def _fallback_hint(round_type: str, topic: str) -> str:
+    """Return a targeted 1-sentence fallback hint without revealing the answer."""
+    if round_type == "dsa":
+        return f"Hint: Identify the core data structure or invariant for {topic}, then verify time and space trade-offs on a small example."
+    if round_type == "system_design":
+        return f"Hint: Start by clarifying read/write QPS and bottlenecks for {topic}, then pick caching, partitioning, or async queues to address them."
+    if round_type in ("behavioral", "hr"):
+        return f"Hint: Structure your {topic} example using STAR (Situation, Task, Action, Result) and highlight the specific action you owned plus a measurable outcome."
+    return f"Hint: Break {topic} down into its core mechanics, state the primary trade-off upfront, and anchor it with one concrete example."
+
+
+async def give_hint(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Provide a targeted 1-sentence hint without scoring or advancing question_num."""
+    on_event, _ = _get_callbacks(config)
+    await _emit(on_event, {"type": "status", "message": "Preparing a targeted hint..."})
+
+    round_type = state.get("round_type", "technical")
+    topic = state.get("topic", "general engineering")
+    difficulty = state.get("difficulty", "medium")
+    question = state.get("current_question", "")
+    q_num = int(state.get("question_num") or 1)
+    hints_used = int(state.get("hints_used") or 0) + 1
+
+    hint_text = ""
+    if gemini_service.HAS_GEMINI and question:
+        try:
+            prompt = (
+                f"Interview Question (#{q_num}, {round_type}, topic: {topic}, difficulty: {difficulty}):\n"
+                f"{question}\n\n"
+                "Provide exactly ONE concise, helpful 1-sentence hint to guide the candidate without giving away the answer."
+            )
+            hint_text = (
+                await gemini_service.generate_text_response(
+                    prompt,
+                    system_instruction="You are a supportive technical interviewer. Reply with one crisp hint sentence only.",
+                )
+            ).strip()
+        except Exception as exc:
+            logger.warning("Gemini hint generation failed, using fallback: %s", exc)
+
+    if not hint_text:
+        hint_text = _fallback_hint(round_type, topic)
+
+    await _emit(
+        on_event,
+        {
+            "type": "hint",
+            "hint": hint_text,
+            "question_number": q_num,
+            "topic": topic,
+            "hints_used": hints_used,
+        },
+    )
+
+    return {
+        "last_hint": hint_text,
+        "hints_used": hints_used,
+        "action": "hint",
+        "action_reason": f"Candidate requested a hint on {topic}",
+        "command": "answer",
+        "paused": False,
+        "should_end": False,
+    }
+
+
+async def skip_to_next_topic(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Advance to the next topic in topics_plan cleanly without corrupting question_num or scores."""
+    on_event, _ = _get_callbacks(config)
+    round_type = state.get("round_type", "technical")
+    company = state.get("target_company")
+    topics_plan = [dict(item) for item in (state.get("topics_plan") or [])]
+    topic_index = int(state.get("topic_index") or 0)
+    prev_topic = state.get("topic", "general engineering")
+    difficulty = state.get("difficulty", "medium")
+
+    if topic_index + 1 < len(topics_plan):
+        next_idx = topic_index + 1
+        next_topic = topics_plan[next_idx]["topic"]
+    else:
+        existing = {str(item.get("topic", "")).lower() for item in topics_plan}
+        pool = get_topic_pool(company, round_type)
+        unused = [t for t in pool if t.lower() not in existing]
+        if unused:
+            next_topic = unused[0]
+            topics_plan.append({"topic": next_topic, "target_questions": 2, "weight": 1.0})
+            next_idx = len(topics_plan) - 1
+        elif len(topics_plan) > 1:
+            next_idx = (topic_index + 1) % len(topics_plan)
+            next_topic = topics_plan[next_idx]["topic"]
+        else:
+            next_idx = topic_index
+            next_topic = prev_topic
+
+    asked = dict(state.get("asked_per_topic") or {})
+    if prev_topic in asked and asked[prev_topic] > 0:
+        asked[prev_topic] -= 1
+        if asked[prev_topic] <= 0:
+            asked.pop(prev_topic, None)
+
+    reason = f"Candidate skipped {prev_topic} — switched to {next_topic}"
+    await _emit(
+        on_event,
+        {
+            "type": "decision",
+            "action": "switch_topic",
+            "action_reason": reason,
+            "difficulty": difficulty,
+            "topic": next_topic,
+            "streak": {"good": 0, "weak": 0},
+            "should_end": False,
+        },
+    )
+
+    gen_state: InterviewState = {
+        **state,
+        "topic": next_topic,
+        "topic_index": next_idx,
+        "topics_plan": topics_plan,
+        "asked_per_topic": asked,
+        "action": "switch_topic",
+        "action_reason": reason,
+    }
+    generated = await _generate_next_question(gen_state, config=config, advance_question_num=False)
+    generated.update(
+        {
+            "topic": next_topic,
+            "topic_index": next_idx,
+            "topics_plan": topics_plan,
+            "good_streak": 0,
+            "weak_streak": 0,
+            "action": "switch_topic",
+            "action_reason": reason,
+            "command": "answer",
+            "paused": False,
+        }
+    )
+    return generated
+
+
+async def pause_session(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Mark session paused while keeping question_num, scores, and checkpoint state intact."""
+    on_event, _ = _get_callbacks(config)
+    q_num = int(state.get("question_num") or 1)
+    topic = state.get("topic", "")
+    await _emit(
+        on_event,
+        {
+            "type": "paused",
+            "paused": True,
+            "question_number": q_num,
+            "topic": topic,
+            "action": "pause",
+            "action_reason": "Interview paused by candidate",
+        },
+    )
+    return {
+        "paused": True,
+        "action": "pause",
+        "action_reason": "Interview paused by candidate",
+        "command": "answer",
+        "should_end": False,
     }
 
 
@@ -221,6 +516,8 @@ async def evaluate_answer(
         "last_score": int(evaluation.get("score", 0)),
         "last_evaluation": evaluation,
         "history": history,
+        "paused": False,
+        "command": "answer",
         "metrics": metrics,
     }
 

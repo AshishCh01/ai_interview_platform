@@ -21,6 +21,7 @@ class Settings(BaseSettings):
 
     # Database
     MONGODB_URI: str = ""
+    REDIS_URL: str = ""
 
     # App
     FRONTEND_URL: str = "https://ai-code-interview-frontend.onrender.com"
