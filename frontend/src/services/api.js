@@ -7,6 +7,32 @@ export function getRefreshToken() { return localStorage.getItem('refresh_token')
 export function setTokens(a, r)   { localStorage.setItem('access_token', a); localStorage.setItem('refresh_token', r); }
 export function clearTokens()     { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); }
 
+export function getWsUrl(path) {
+  const wsBase = API.replace(/^http(s?):\/\//, 'ws$1://').replace(/\/$/, '');
+  return `${wsBase}${path}`;
+}
+
+export async function ensureFreshAccessToken() {
+  const refresh = getRefreshToken();
+  if (!refresh) return null;
+  try {
+    const ref = await fetch(`${API}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refresh }),
+    });
+    if (!ref.ok) return null;
+    const { access_token } = await ref.json();
+    if (access_token) {
+      localStorage.setItem('access_token', access_token);
+      return access_token;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function authFetch(url, opts = {}) {
   let res = await fetch(`${API}${url}`, {
     ...opts,
