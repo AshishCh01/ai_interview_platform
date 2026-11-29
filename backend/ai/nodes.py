@@ -7,15 +7,15 @@ from typing import Any, Awaitable, Callable, Optional
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
+from backend.ai.critics import evaluate_with_critic, route_critic_type
 from backend.ai.prompts import (
     build_question_prompt,
-    build_scoring_prompt,
     build_system_prompt,
     fallback_question,
-    fallback_score,
     get_topic_pool,
 )
 from backend.ai.state import InterviewState, VALID_COMMANDS, normalize_difficulty, step_difficulty
+from backend.ai.telemetry import trace_ai_span
 from backend.core import gemini_service
 
 logger = logging.getLogger(__name__)
@@ -63,66 +63,80 @@ async def _generate_next_question(
     source = "fallback"
     ttft_ms: Optional[float] = None
 
-    if gemini_service.HAS_GEMINI:
-        system = build_system_prompt(
-            company,
-            role,
-            round_type,
-            difficulty,
-            resume_context,
-            experience_level=experience_level,
-            job_description=job_description,
-            story_context=state.get("story_context"),
-        )
-        prompt = build_question_prompt(
-            round_type=round_type,
-            conversation_history=history,
-            question_num=next_q_num,
-            company=company,
-            role=role,
-            topic=topic,
-            difficulty=difficulty,
-            action=action,
-            action_reason=action_reason,
-            code_snapshot=state.get("code_snapshot"),
-            code_language=state.get("code_language"),
-            diagram_snapshot=state.get("diagram_snapshot"),
-        )
+    with trace_ai_span(
+        "ai.generate_question",
+        {
+            "round_type": round_type,
+            "topic": topic,
+            "difficulty": difficulty,
+            "question_num": next_q_num,
+            "action": action,
+        },
+    ) as span:
+        if gemini_service.HAS_GEMINI:
+            system = build_system_prompt(
+                company,
+                role,
+                round_type,
+                difficulty,
+                resume_context,
+                experience_level=experience_level,
+                job_description=job_description,
+                story_context=state.get("story_context"),
+            )
+            prompt = build_question_prompt(
+                round_type=round_type,
+                conversation_history=history,
+                question_num=next_q_num,
+                company=company,
+                role=role,
+                topic=topic,
+                difficulty=difficulty,
+                action=action,
+                action_reason=action_reason,
+                code_snapshot=state.get("code_snapshot"),
+                code_language=state.get("code_language"),
+                diagram_snapshot=state.get("diagram_snapshot"),
+                probe_hint=state.get("probe_hint"),
+            )
 
-        if should_stream:
-            try:
-                chunks: list[str] = []
-                async for token in gemini_service.stream_text_response(prompt, system_instruction=system):
-                    if ttft_ms is None:
-                        ttft_ms = round((time.perf_counter() - t0) * 1000, 2)
-                    chunks.append(token)
-                    await _emit(on_event, {"type": "token", "token": token})
-                question_text = "".join(chunks).strip()
-                if question_text:
+            if should_stream:
+                try:
+                    chunks: list[str] = []
+                    async for token in gemini_service.stream_text_response(prompt, system_instruction=system):
+                        if ttft_ms is None:
+                            ttft_ms = round((time.perf_counter() - t0) * 1000, 2)
+                        chunks.append(token)
+                        await _emit(on_event, {"type": "token", "token": token})
+                    question_text = "".join(chunks).strip()
+                    if question_text:
+                        source = "gemini"
+                except Exception as exc:
+                    logger.warning("Gemini streaming question failed, trying non-streaming/fallback: %s", exc)
+                    question_text = ""
+
+            if not question_text:
+                try:
+                    question_text = await gemini_service.generate_text_response(prompt, system_instruction=system)
                     source = "gemini"
-            except Exception as exc:
-                logger.warning("Gemini streaming question failed, trying non-streaming/fallback: %s", exc)
-                question_text = ""
+                except Exception as exc:
+                    logger.warning("Gemini question generation failed, using fallback: %s", exc)
 
         if not question_text:
-            try:
-                question_text = await gemini_service.generate_text_response(prompt, system_instruction=system)
-                source = "gemini"
-            except Exception as exc:
-                logger.warning("Gemini question generation failed, using fallback: %s", exc)
+            fb = fallback_question(
+                round_type=round_type,
+                question_num=next_q_num if advance_question_num else next_q_num + 1,
+                target_company=company,
+                topic=topic,
+                action=action,
+                difficulty=difficulty,
+                resume_context=resume_context,
+            )
+            question_text = fb["question"]
+            source = "fallback"
 
-    if not question_text:
-        fb = fallback_question(
-            round_type=round_type,
-            question_num=next_q_num if advance_question_num else next_q_num + 1,
-            target_company=company,
-            topic=topic,
-            action=action,
-            difficulty=difficulty,
-            resume_context=resume_context,
-        )
-        question_text = fb["question"]
-        source = "fallback"
+        if span is not None and hasattr(span, "set_attribute"):
+            span.set_attribute("question_source", source)
 
     gen_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     asked = dict(state.get("asked_per_topic") or {})
@@ -443,11 +457,12 @@ async def pause_session(
     }
 
 
-async def evaluate_answer(
+async def _run_critic_node(
     state: InterviewState,
     config: Optional[RunnableConfig] = None,
+    critic_label: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Evaluate the candidate's latest answer using Gemini or rule-based fallback."""
+    """Shared critic execution with OTEL tracing, structured output, and WS feedback emit."""
     on_event, _ = _get_callbacks(config)
     await _emit(on_event, {"type": "status", "message": "Evaluating answer..."})
 
@@ -458,35 +473,37 @@ async def evaluate_answer(
     company = state.get("target_company")
     role = state.get("target_role")
     experience_level = state.get("experience_level", "fresher")
+    topic = state.get("topic", "")
+    difficulty = state.get("difficulty", "medium")
+    resolved_critic = critic_label or route_critic_type(round_type)
 
-    evaluation: dict[str, Any] | None = None
-    if gemini_service.HAS_GEMINI:
-        try:
-            prompt = build_scoring_prompt(
-                round_type=round_type,
-                question=question,
-                answer=answer,
-                target_company=company,
-                target_role=role,
-                experience_level=experience_level,
-                code_snapshot=state.get("code_snapshot"),
-                code_language=state.get("code_language"),
-                diagram_snapshot=state.get("diagram_snapshot"),
-            )
-            raw = await gemini_service.generate_json_response(
-                prompt,
-                system_instruction="You are an expert interview evaluator. Always respond with valid JSON only.",
-            )
-            if isinstance(raw, dict):
-                raw_score = int(raw.get("score", 0))
-                raw["score"] = max(0, min(100, raw_score))
-                raw["source"] = "gemini"
-                evaluation = raw
-        except Exception as exc:
-            logger.warning("Gemini scoring failed, using fallback: %s", exc)
-
-    if evaluation is None:
-        evaluation = fallback_score(answer, round_type)
+    with trace_ai_span(
+        f"ai.evaluate.{resolved_critic}",
+        {
+            "round_type": round_type,
+            "topic": topic,
+            "difficulty": difficulty,
+            "critic_type": resolved_critic,
+        },
+    ) as span:
+        critic_res = await evaluate_with_critic(
+            round_type=round_type,
+            question=question,
+            answer=answer,
+            target_company=company,
+            target_role=role,
+            experience_level=experience_level,
+            code_snapshot=state.get("code_snapshot"),
+            code_language=state.get("code_language"),
+            diagram_snapshot=state.get("diagram_snapshot"),
+            prior_pillars=list(state.get("design_pillars_covered") or []),
+        )
+        evaluation = critic_res["evaluation"]
+        if span is not None and hasattr(span, "set_attribute"):
+            span.set_attribute("score", int(evaluation.get("score", 0)))
+            span.set_attribute("eval_source", critic_res["eval_source"])
+            span.set_attribute("fallback_used", bool(critic_res["fallback_used"]))
+            span.set_attribute("json_repair_used", bool(critic_res["json_repair_used"]))
 
     eval_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -500,6 +517,8 @@ async def evaluate_answer(
             "improvements": evaluation.get("improvements", []),
             "company_fit": evaluation.get("company_fit", ""),
             "source": evaluation.get("source", "fallback"),
+            "critic_type": critic_res["critic_type"],
+            "critic_details": critic_res["critic_details"],
         },
     )
 
@@ -511,15 +530,55 @@ async def evaluate_answer(
 
     metrics = dict(state.get("metrics") or {})
     metrics["eval_latency_ms"] = eval_latency_ms
+    metrics["eval_source"] = critic_res["eval_source"]
+    metrics["fallback_used"] = critic_res["fallback_used"]
+    metrics["json_repair_used"] = critic_res["json_repair_used"]
+    metrics["critic_type"] = critic_res["critic_type"]
 
     return {
         "last_score": int(evaluation.get("score", 0)),
         "last_evaluation": evaluation,
+        "critic_type": critic_res["critic_type"],
+        "critic_details": critic_res["critic_details"],
+        "design_pillars_covered": critic_res["design_pillars_covered"],
+        "probe_hint": critic_res["probe_hint"],
         "history": history,
         "paused": False,
         "command": "answer",
         "metrics": metrics,
     }
+
+
+async def behavioral_critic(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """STAR-rubric critic subgraph node for behavioral and HR rounds."""
+    return await _run_critic_node(state, config=config, critic_label="behavioral_critic")
+
+
+async def system_design_critic(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """5-pillar checklist critic subgraph node for system design rounds."""
+    return await _run_critic_node(state, config=config, critic_label="system_design_critic")
+
+
+async def dsa_technical_critic(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Complexity and boundary-case critic subgraph node for DSA, Technical, and Resume Grill."""
+    return await _run_critic_node(state, config=config, critic_label="dsa_technical_critic")
+
+
+async def evaluate_answer(
+    state: InterviewState,
+    config: Optional[RunnableConfig] = None,
+) -> dict[str, Any]:
+    """Evaluate the candidate's latest answer using the round-specialized critic."""
+    return await _run_critic_node(state, config=config)
 
 
 async def decide(
@@ -672,6 +731,25 @@ async def decide(
                 "should_end": False,
             }
 
+    probe_hint = state.get("probe_hint")
+    with trace_ai_span(
+        "ai.decide",
+        {
+            "round_type": state.get("round_type", "technical"),
+            "topic": topic,
+            "difficulty": difficulty,
+            "score": score,
+            "critic_type": state.get("critic_type") or "",
+        },
+    ) as span:
+        if not result.get("should_end") and probe_hint and result.get("action") in ("ask_same", "ask_harder", "ask_easier_or_hint"):
+            result["action_reason"] = f"{result['action_reason']} — {probe_hint}"
+        if span is not None and hasattr(span, "set_attribute"):
+            span.set_attribute("action", result["action"])
+            span.set_attribute("next_topic", result["topic"])
+            span.set_attribute("next_difficulty", result["difficulty"])
+            span.set_attribute("should_end", bool(result["should_end"]))
+
     await _emit(
         on_event,
         {
@@ -682,6 +760,8 @@ async def decide(
             "topic": result["topic"],
             "streak": {"good": result["good_streak"], "weak": result["weak_streak"]},
             "should_end": result["should_end"],
+            "critic_type": state.get("critic_type"),
+            "probe_hint": probe_hint,
         },
     )
     return result

@@ -19,7 +19,7 @@ from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
 from backend.auth.jwt_handler import verify_access_token
 from backend.core import gemini_service
-from backend.models import AIInterviewMessage, AIInterviewSession, BehavioralStory, User
+from backend.models import AIInterviewMessage, AIInterviewSession, BehavioralStory, CandidateMemory, User
 from backend.services.interview_export import render_interview_markdown, render_interview_pdf
 
 logger = logging.getLogger(__name__)
@@ -272,6 +272,10 @@ async def _process_answer_turn(
         "question_number": result.get("question_number", session.total_questions),
         "source": result.get("source", "fallback"),
         "eval_source": result.get("eval_source", "fallback"),
+        "critic_type": result.get("critic_type"),
+        "critic_details": result.get("critic_details"),
+        "design_pillars_covered": result.get("design_pillars_covered", []),
+        "probe_hint": result.get("probe_hint"),
         "difficulty": result.get("difficulty", "medium"),
         "topic": result.get("topic", ""),
         "action": result.get("action", "ask_same"),
@@ -415,10 +419,89 @@ async def _collect_session_report(session: AIInterviewSession) -> dict[str, Any]
     }
 
 
+async def _sync_candidate_memory(session: AIInterviewSession, report: dict[str, Any]) -> None:
+    """Idempotently upsert per-topic mastery into CandidateMemory when a session finishes."""
+    if getattr(session, "memory_synced", False):
+        return
+    answers = report.get("answers") or []
+    if not answers:
+        return
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for item in answers:
+        topic_name = str(item.get("topic") or session.current_topic or session.round_type or "general").strip()
+        if not topic_name:
+            continue
+        bucket = grouped.setdefault(topic_name, {"scores": [], "weaknesses": [], "strengths": []})
+        if item.get("score") is not None:
+            bucket["scores"].append(float(item["score"]))
+        for imp in (item.get("improvements") or []):
+            text = str(imp).strip()
+            if text and text not in bucket["weaknesses"]:
+                bucket["weaknesses"].append(text)
+        for st in (item.get("strengths") or []):
+            text = str(st).strip()
+            if text and text not in bucket["strengths"]:
+                bucket["strengths"].append(text)
+
+    if not grouped:
+        return
+
+    now = datetime.now(timezone.utc)
+    try:
+        for topic_name, bucket in grouped.items():
+            scores = bucket["scores"]
+            if not scores:
+                continue
+            existing = await CandidateMemory.find_one(
+                CandidateMemory.user_id == session.user_id,
+                CandidateMemory.round_type == session.round_type,
+                CandidateMemory.topic == topic_name,
+            )
+            if existing:
+                prev_attempts = int(getattr(existing, "attempts", 0) or 0)
+                prev_avg = float(getattr(existing, "avg_score", 0.0) or 0.0)
+                new_attempts = prev_attempts + len(scores)
+                existing.avg_score = round((prev_avg * prev_attempts + sum(scores)) / max(new_attempts, 1), 1)
+                existing.attempts = new_attempts
+                existing.last_score = round(scores[-1], 1)
+
+                merged_weak = list(getattr(existing, "recurring_weaknesses", []) or [])
+                for w in bucket["weaknesses"]:
+                    if w not in merged_weak:
+                        merged_weak.append(w)
+                existing.recurring_weaknesses = merged_weak[:8]
+
+                merged_strong = list(getattr(existing, "strong_areas", []) or [])
+                for s in bucket["strengths"]:
+                    if s not in merged_strong:
+                        merged_strong.append(s)
+                existing.strong_areas = merged_strong[:8]
+                existing.last_practiced_at = now
+                await existing.save()
+            else:
+                mem = CandidateMemory(
+                    user_id=session.user_id,
+                    topic=topic_name,
+                    round_type=session.round_type,
+                    attempts=len(scores),
+                    avg_score=round(sum(scores) / len(scores), 1),
+                    last_score=round(scores[-1], 1),
+                    recurring_weaknesses=bucket["weaknesses"][:8],
+                    strong_areas=bucket["strengths"][:8],
+                    last_practiced_at=now,
+                )
+                await mem.insert()
+        session.memory_synced = True
+    except Exception as exc:
+        logger.warning("Could not persist CandidateMemory for session %s: %s", getattr(session, "id", ""), exc)
+
+
 async def _finalize_session(session: AIInterviewSession) -> dict[str, Any]:
     """Compute final stats/trajectory and mark the session completed (idempotent)."""
     report = await _collect_session_report(session)
     if session.status != "completed":
+        await _sync_candidate_memory(session, report)
         session.status = "completed"
         session.avg_score = report["avg_score"]
         session.duration_secs = report["duration_secs"]
@@ -563,6 +646,8 @@ async def start_interview(
         "streak": res["streak"],
         "has_resume": res["has_resume"],
         "has_job_description": res.get("has_job_description", False),
+        "has_memory": res.get("has_memory", False),
+        "memory_weak_topics": res.get("memory_weak_topics", []),
         "resume_source": res.get("resume_source", "none"),
         "experience_level": res.get("experience_level", payload.experience_level),
         "max_questions": payload.max_questions,
@@ -997,6 +1082,8 @@ async def _build_session_snapshot(session: AIInterviewSession) -> dict[str, Any]
         "experience_level": agent_state.get("experience_level", getattr(session, "experience_level", "fresher") or "fresher"),
         "has_resume": bool(ctx),
         "has_job_description": bool(agent_state.get("job_description") or getattr(session, "job_description", None)),
+        "has_memory": bool(agent_state.get("memory_weak_topics")),
+        "memory_weak_topics": list(agent_state.get("memory_weak_topics") or []),
         "resume_source": inferred_source,
         "current_question": agent_state.get("current_question", last_question),
         "topic": agent_state.get("topic", session.current_topic or ""),
@@ -1212,6 +1299,16 @@ async def interview_websocket(websocket: WebSocket, session_id: str):
 
 
 # ─── History & Analytics ──────────────────────────────────────────────────────
+
+@router.get("/memory")
+async def get_candidate_memory(
+    round_type: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+):
+    """Return cross-session weak/mastered topic memories for the authenticated user."""
+    memories = await ai_service.load_user_candidate_memory(str(current_user.id), round_type=round_type)
+    return {"memories": memories}
+
 
 @router.get("/history")
 async def get_history(

@@ -115,6 +115,7 @@ class AIInterviewSession(Document):
     total_questions: int = 0
     avg_score: Optional[float] = None
     duration_secs: Optional[int] = None
+    memory_synced: bool = False
     created_at: datetime = Field(default_factory=_utc_now)
     completed_at: Optional[datetime] = None
 
@@ -312,9 +313,28 @@ class BehavioralStory(Document):
         indexes = ["user_id", "competency"]
 
 
+class CandidateMemory(Document):
+    user_id: str
+    topic: str
+    round_type: str
+    attempts: int = 0
+    avg_score: float = 0.0
+    last_score: float = 0.0
+    recurring_weaknesses: list[str] = Field(default_factory=list)
+    strong_areas: list[str] = Field(default_factory=list)
+    last_practiced_at: datetime = Field(default_factory=_utc_now)
+
+    class Settings:
+        name = "candidate_memories"
+        indexes = [
+            IndexModel([("user_id", ASCENDING), ("round_type", ASCENDING), ("topic", ASCENDING)], unique=True),
+            "user_id",
+        ]
+
+
 __beanie_models__ = [
     User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft,
-    AIInterviewSession, AIInterviewMessage, BehavioralStory, Resume, ResumeAnalysis,
+    AIInterviewSession, AIInterviewMessage, BehavioralStory, CandidateMemory, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
     JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,
 ]

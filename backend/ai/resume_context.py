@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from backend.ai.prompts import ROLE_PROFILES
 from backend.ai.state import build_default_topics_plan
-from backend.models.documents import ResumeAnalysis
+from backend.models.documents import CandidateMemory, ResumeAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +240,41 @@ def extract_jd_context(
     }
 
 
+async def load_user_candidate_memory(
+    user_id: Optional[str],
+    round_type: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Load persisted cross-session topic mastery ordered weakest-first."""
+    if not user_id:
+        return []
+    try:
+        if round_type:
+            records = await CandidateMemory.find(
+                CandidateMemory.user_id == str(user_id),
+                CandidateMemory.round_type == str(round_type),
+            ).sort(CandidateMemory.avg_score).to_list()
+        else:
+            records = await CandidateMemory.find(
+                CandidateMemory.user_id == str(user_id),
+            ).sort(CandidateMemory.avg_score).to_list()
+        return [
+            {
+                "topic": str(r.topic),
+                "round_type": str(r.round_type),
+                "attempts": int(getattr(r, "attempts", 0) or 0),
+                "avg_score": float(getattr(r, "avg_score", 0.0) or 0.0),
+                "last_score": float(getattr(r, "last_score", 0.0) or 0.0),
+                "recurring_weaknesses": list(getattr(r, "recurring_weaknesses", []) or [])[:4],
+                "strong_areas": list(getattr(r, "strong_areas", []) or [])[:4],
+            }
+            for r in records
+            if getattr(r, "topic", None)
+        ]
+    except Exception as exc:
+        logger.warning("Could not load candidate memory for user %s: %s", user_id, exc)
+        return []
+
+
 def build_resume_aware_topics_plan(
     topic_pool: list[str],
     round_type: str,
@@ -248,10 +283,17 @@ def build_resume_aware_topics_plan(
     resume_context: Optional[dict[str, Any]] = None,
     max_questions: int = 5,
     job_description: Optional[str] = None,
+    candidate_memory: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
-    """Build a topic plan weighted by resume skills/projects, target JD, role, and company pool."""
+    """Build a topic plan weighted by resume skills/projects, target JD, candidate memory, role, and company pool."""
     jd_ctx = extract_jd_context(job_description, resume_context=resume_context)
-    if not resume_context and not jd_ctx:
+    weak_memories = [
+        m for m in (candidate_memory or [])
+        if isinstance(m, dict) and m.get("topic") and float(m.get("avg_score", 100.0)) < 65.0
+    ]
+    weak_memories.sort(key=lambda m: float(m.get("avg_score", 100.0)))
+
+    if not resume_context and not jd_ctx and not weak_memories:
         return build_default_topics_plan(topic_pool, max_questions=max_questions)
 
     pool = list(topic_pool or ["general engineering"])
@@ -265,7 +307,12 @@ def build_resume_aware_topics_plan(
     jd_blob = (jd_ctx.get("excerpt") or "").lower() if jd_ctx else ""
     resume_text = " ".join([*skills, projects_blob, exp_blob])
 
-    # Score existing pool topics by overlap with resume skills + JD requirements + role context
+    weak_map: dict[str, float] = {
+        str(m["topic"]).strip().lower(): float(m.get("avg_score", 50.0))
+        for m in weak_memories
+    }
+
+    # Score existing pool topics by overlap with resume skills + JD requirements + weak memory + role context
     scored: list[tuple[float, int, str]] = []
     expanded_hints: set[str] = set()
     for sk in [*skills, *jd_skills]:
@@ -287,13 +334,20 @@ def build_resume_aware_topics_plan(
             weight += 0.5
         if jd_blob and any(tok in jd_blob for tok in re.findall(r"[a-z]{3,}", t_low)):
             weight += 1.0
+        if t_low in weak_map:
+            weight += 2.6 if weak_map[t_low] < 45.0 else 2.0
         # Keep deterministic tie-break via original index
         scored.append((round(weight, 2), -idx, topic))
 
     scored.sort(reverse=True)
 
-    # Inject a resume-anchored and/or JD-aligned topic when available
+    # Inject weak-memory topics, resume-anchored topics, and/or JD-aligned topics
     candidate_topics: list[tuple[str, float]] = []
+    for mem in weak_memories[:3]:
+        mem_topic = str(mem["topic"]).strip()
+        boost = 2.9 if float(mem.get("avg_score", 50.0)) < 45.0 else 2.5
+        candidate_topics.append((mem_topic, boost))
+
     if round_type == "resume_grill":
         for pname in project_names[:2]:
             candidate_topics.append((f"project architecture: {pname}", 3.0))
@@ -321,10 +375,18 @@ def build_resume_aware_topics_plan(
     for weight, _, topic in scored:
         candidate_topics.append((topic, weight))
 
-    # Deduplicate and cap number of topics so each gets 1-2 questions cleanly
+    # Deduplicate by normalized topic while preserving highest-priority ordering
+    deduped: list[tuple[str, float]] = []
+    seen_topics: set[str] = set()
+    for topic, weight in candidate_topics:
+        key = topic.strip().lower()
+        if key and key not in seen_topics:
+            seen_topics.add(key)
+            deduped.append((topic, weight))
+
     max_q = max(1, max_questions)
-    desired_topics = 1 if max_q == 1 else min(len(candidate_topics), max(2, (max_q + 1) // 2))
-    selected = candidate_topics[:desired_topics]
+    desired_topics = 1 if max_q == 1 else min(len(deduped), max(2, (max_q + 1) // 2))
+    selected = deduped[:desired_topics]
 
     # Allocate question budget across selected topics
     plan = [

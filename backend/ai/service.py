@@ -14,6 +14,7 @@ from backend.ai.prompts import get_company_profile, get_topic_pool
 from backend.ai.resume_context import (
     build_custom_skills_context,
     build_resume_aware_topics_plan,
+    load_user_candidate_memory,
     load_user_resume_context,
 )
 from backend.ai.state import (
@@ -55,6 +56,7 @@ async def start_interview(
     story_context: Optional[list[dict[str, Any]]] = None,
     resume_context: Optional[dict[str, Any]] = None,
     resume_source: Optional[str] = None,
+    candidate_memory: Optional[list[dict[str, Any]]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> dict[str, Any]:
@@ -81,6 +83,15 @@ async def start_interview(
     elif resolved_source == "none":
         resolved_source = "resume"
 
+    if candidate_memory is None and user_id:
+        candidate_memory = await load_user_candidate_memory(user_id, round_type=round_type)
+
+    memory_weak_topics = [
+        str(m["topic"])
+        for m in (candidate_memory or [])
+        if isinstance(m, dict) and m.get("topic") and float(m.get("avg_score", 100.0)) < 65.0
+    ][:5]
+
     if topics_plan is None:
         plan_budget = max(max_questions, 10) if mode == "timed" else max_questions
         topics_plan = build_resume_aware_topics_plan(
@@ -91,6 +102,7 @@ async def start_interview(
             resume_context=resume_context,
             max_questions=plan_budget,
             job_description=job_description,
+            candidate_memory=candidate_memory,
         )
 
     state = create_initial_state(
@@ -111,6 +123,7 @@ async def start_interview(
         story_context=story_context,
         topics_plan=topics_plan,
         transport=transport,
+        memory_weak_topics=memory_weak_topics,
     )
 
     checkpointer = get_checkpointer()
@@ -142,6 +155,8 @@ async def start_interview(
         "streak": {"good": 0, "weak": 0},
         "has_resume": bool(resume_context),
         "has_job_description": bool(updated.get("job_description")),
+        "has_memory": bool(memory_weak_topics),
+        "memory_weak_topics": memory_weak_topics,
         "resume_source": resolved_source,
         "experience_level": updated.get("experience_level", state["experience_level"]),
         "source": source,
@@ -269,6 +284,11 @@ async def next_turn(
     metrics_dict["total_latency_ms"] = total_latency_ms
     updated["metrics"] = metrics_dict
 
+    eval_source = str(metrics_dict.get("eval_source") or evaluation.get("source", "fallback"))
+    fallback_used = bool(metrics_dict.get("fallback_used", eval_source != "gemini"))
+    json_repair_used = bool(metrics_dict.get("json_repair_used", False))
+    critic_type = updated.get("critic_type") or metrics_dict.get("critic_type")
+
     active_logger = metrics_logger if metrics_logger is not None else default_metrics_logger
     active_logger.log(
         TurnMetric(
@@ -282,7 +302,11 @@ async def next_turn(
             difficulty=str(updated.get("difficulty", "medium")),
             score=updated.get("last_score"),
             action=str(updated.get("action", "ask_same")),
-            source=str(updated.get("question_source") or evaluation.get("source", "fallback")),
+            source=str(updated.get("question_source") or eval_source),
+            eval_source=eval_source,
+            fallback_used=fallback_used,
+            json_repair_used=json_repair_used,
+            critic_type=critic_type,
             eval_latency_ms=float(metrics_dict.get("eval_latency_ms", 0.0)),
             gen_latency_ms=float(metrics_dict.get("gen_latency_ms", 0.0)),
             total_latency_ms=total_latency_ms,
@@ -297,7 +321,11 @@ async def next_turn(
         "strengths": evaluation.get("strengths", []),
         "improvements": evaluation.get("improvements", []),
         "company_fit": evaluation.get("company_fit", ""),
-        "eval_source": evaluation.get("source", "fallback"),
+        "eval_source": eval_source,
+        "critic_type": critic_type,
+        "critic_details": updated.get("critic_details") or evaluation.get("critic_details"),
+        "design_pillars_covered": list(updated.get("design_pillars_covered") or []),
+        "probe_hint": updated.get("probe_hint"),
         "next_question": updated.get("next_question", ""),
         "question_number": updated.get("question_num", 1),
         "topic": updated.get("topic", ""),

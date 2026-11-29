@@ -567,6 +567,7 @@ def build_question_prompt(
     code_snapshot: Optional[str] = None,
     code_language: Optional[str] = None,
     diagram_snapshot: Optional[dict[str, Any]] = None,
+    probe_hint: Optional[str] = None,
 ) -> str:
     chosen_topic = topic or pick_topic(company or "default", round_type, question_num)
     history_text = "\n".join(
@@ -593,13 +594,14 @@ def build_question_prompt(
 
     directive = _ACTION_INSTRUCTIONS.get(action, _ACTION_INSTRUCTIONS["ask_same"])
     reason_line = f"\nAgent rationale: {action_reason}" if action_reason else ""
+    probe_line = f"\nTargeted critic probe: {probe_hint}" if probe_hint else ""
     return f"""Interview so far:
 {history_text}{artifact_block}
 
 Ask question #{question_num}.
 - Topic: {chosen_topic}
 - Target difficulty: {difficulty}
-- Instruction: {directive}{reason_line}
+- Instruction: {directive}{reason_line}{probe_line}
 - Do not repeat a question already asked above."""
 
 
