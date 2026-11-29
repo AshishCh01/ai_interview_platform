@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Building2,
+  CalendarClock,
   Check,
   CheckCircle2,
   Clock,
@@ -24,10 +25,18 @@ import {
   Sparkles,
   StickyNote,
   Terminal,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authFetch, extractApiError } from '@/services/api';
 import { useTheme } from '@/context/ThemeContext';
+import {
+  runInBrowserSandbox,
+  type ComparatorType,
+  type SandboxLanguage,
+  type SandboxRunResponse,
+  type SandboxTestCase,
+} from '@/lib/sandbox';
 import { AppShell } from '@/components/layout/AppShell';
 import {
   CardGridSkeleton,
@@ -149,10 +158,42 @@ interface CodingAnalytics {
   total_problems: number;
   problems_solved: number;
   bookmarks: number;
+  due_reviews?: number;
   completion: number;
   easy?: { total: number; solved: number };
   medium?: { total: number; solved: number };
   hard?: { total: number; solved: number };
+}
+
+interface RunnerMeta {
+  problem_id: number;
+  has_tests: boolean;
+  function_name: string;
+  starter_python: string;
+  starter_js: string;
+  starter_ts: string;
+  comparator: ComparatorType;
+  sample_cases: SandboxTestCase[];
+  test_cases: SandboxTestCase[];
+}
+
+interface ReviewQueueItem {
+  problem_id: number;
+  title: string;
+  category: string;
+  difficulty: string;
+  ease_factor: number;
+  interval_days: number;
+  repetitions: number;
+  confidence_rating: string;
+  next_review_at: string;
+  is_due: boolean;
+}
+
+interface ReviewQueueData {
+  due_now: ReviewQueueItem[];
+  upcoming: ReviewQueueItem[];
+  due_count: number;
 }
 
 interface RoadmapWeek {
@@ -241,7 +282,7 @@ export default function CodingProblems() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [tab, setTab] = useState('problems');
+  const [tab, setTab] = useState(() => searchParams.get('tab') || 'problems');
   const [diff, setDiff] = useState('all');
   const [cat, setCat] = useState(initialCat);
   const [company, setCompany] = useState('all');
@@ -250,6 +291,10 @@ export default function CodingProblems() {
   useEffect(() => {
     const qCat = searchParams.get('category');
     const qSearch = searchParams.get('search');
+    const qTab = searchParams.get('tab');
+    if (qTab === 'review' || qTab === 'problems' || qTab === 'roadmap' || qTab === 'companies' || qTab === 'bookmarks') {
+      setTab(qTab);
+    }
     if (qCat !== null || qSearch !== null) {
       setTab('problems');
       if (qCat !== null) setCat(resolveCategoryParam(qCat));
@@ -268,6 +313,17 @@ export default function CodingProblems() {
   const [solvingId, setSolvingId] = useState<number | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewResult, setReviewResult] = useState<CodeReviewResult | null>(null);
+  const [runnerMeta, setRunnerMeta] = useState<RunnerMeta | null>(null);
+  const [runningMode, setRunningMode] = useState<'run' | 'submit' | null>(null);
+  const [sandboxStatus, setSandboxStatus] = useState('');
+  const [runOutput, setRunOutput] = useState<SandboxRunResponse | null>(null);
+  const [reviewQueue, setReviewQueue] = useState<ReviewQueueData | null>(null);
+  const [confidenceSaving, setConfidenceSaving] = useState<string | null>(null);
+  const [confidenceSaved, setConfidenceSaved] = useState<{
+    rating: string;
+    interval_days: number;
+    next_review_at: string;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -275,21 +331,23 @@ export default function CodingProblems() {
     setLoading(true);
     setError('');
     try {
-      const [pRes, aRes, rRes, cRes] = await Promise.all([
+      const [pRes, aRes, rRes, cRes, qRes] = await Promise.all([
         authFetch('/coding/problems'),
         authFetch('/coding/analytics'),
         authFetch('/coding/roadmap'),
         authFetch('/coding/company-paths'),
+        authFetch('/coding/review-queue'),
       ]);
       if (!pRes.ok) {
         const errData = await pRes.json().catch(() => null);
         throw new Error(extractApiError(errData, 'Failed to load coding problems.'));
       }
-      const [pData, aData, rData, cData] = await Promise.all([
+      const [pData, aData, rData, cData, qData] = await Promise.all([
         pRes.json(),
         aRes.ok ? aRes.json() : null,
         rRes.ok ? rRes.json() : [],
         cRes.ok ? cRes.json() : {},
+        qRes.ok ? qRes.json() : null,
       ]);
       setProblems(Array.isArray(pData) ? pData : []);
       setAnalytics(aData);
@@ -297,6 +355,7 @@ export default function CodingProblems() {
       setCompanyPaths(
         cData && typeof cData === 'object' ? (cData as Record<string, CompanyPath>) : {},
       );
+      setReviewQueue(qData && typeof qData === 'object' ? (qData as ReviewQueueData) : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to coding service.');
     } finally {
@@ -338,6 +397,10 @@ export default function CodingProblems() {
     setSelectedId(id);
     setDetailLoading(true);
     setReviewResult(null);
+    setRunnerMeta(null);
+    setRunOutput(null);
+    setSandboxStatus('');
+    setConfidenceSaved(null);
     setDraftSyncState('idle');
 
     // Immediate localStorage restore per (problem_id, language) + notes
@@ -367,9 +430,10 @@ export default function CodingProblems() {
     }
 
     try {
-      const [res, draftRes] = await Promise.all([
+      const [res, draftRes, runnerRes] = await Promise.all([
         authFetch(`/coding/problems/${id}`),
         authFetch(`/coding/problems/${id}/draft`),
+        authFetch(`/coding/problems/${id}/runner`),
       ]);
       const data = await res.json().catch(() => null);
       if (!res.ok) {
@@ -378,6 +442,12 @@ export default function CodingProblems() {
       }
       const summary = problems.find((p) => p.id === id);
       setDetail({ ...summary, ...(data as ProblemDetail) });
+      if (runnerRes.ok) {
+        const runnerData = await runnerRes.json().catch(() => null);
+        if (runnerData && typeof runnerData === 'object') {
+          setRunnerMeta(runnerData as RunnerMeta);
+        }
+      }
 
       if (draftRes.ok) {
         const draftData = await draftRes.json().catch(() => null);
@@ -525,11 +595,174 @@ export default function CodingProblems() {
     [problems],
   );
 
+  const isBrowserSupportedLang =
+    language === 'python' || language === 'javascript' || language === 'typescript';
+
+  const getStarterForLang = (title: string, lang: EditorLanguage): string => {
+    if (runnerMeta) {
+      if (lang === 'python' && runnerMeta.starter_python) return runnerMeta.starter_python;
+      if (lang === 'javascript' && runnerMeta.starter_js) return runnerMeta.starter_js;
+      if (lang === 'typescript' && runnerMeta.starter_ts) return runnerMeta.starter_ts;
+    }
+    return getStarterTemplate(title, lang);
+  };
+
   const draftKey = detail ? `${detail.id}:${language}` : '';
   const currentCode = detail
-    ? drafts[draftKey] ?? getStarterTemplate(detail.title, language)
+    ? drafts[draftKey] ?? getStarterForLang(detail.title, language)
     : '';
   const currentNotes = detail ? notesByProblem[detail.id] ?? '' : '';
+
+  const refreshQueueAndAnalytics = async () => {
+    const [aRes, qRes] = await Promise.all([
+      authFetch('/coding/analytics').catch(() => null),
+      authFetch('/coding/review-queue').catch(() => null),
+    ]);
+    if (aRes && aRes.ok) setAnalytics(await aRes.json());
+    if (qRes && qRes.ok) setReviewQueue(await qRes.json());
+  };
+
+  const handleRunSampleTests = async () => {
+    if (!detail || runningMode || !isBrowserSupportedLang) return;
+    if (!currentCode.trim()) {
+      toast.error('Write some code before running.');
+      return;
+    }
+    setRunningMode('run');
+    setRunOutput(null);
+    setSandboxStatus(
+      language === 'python' ? 'Initializing Python (Pyodide)...' : `Running ${language} sandbox…`,
+    );
+    try {
+      const hasTests = Boolean(runnerMeta?.has_tests && (runnerMeta.sample_cases?.length ?? 0) > 0);
+      const res = await runInBrowserSandbox({
+        language: language as SandboxLanguage,
+        code: currentCode,
+        functionName: runnerMeta?.function_name || 'solve',
+        cases: hasTests ? runnerMeta!.sample_cases : [],
+        comparator: runnerMeta?.comparator || 'exact',
+        mode: hasTests ? 'tests' : 'playground',
+        timeoutMs: 3000,
+        onStatus: setSandboxStatus,
+      });
+      setRunOutput(res);
+      if (res.timedOut) {
+        toast.error(res.error || 'Execution timed out.');
+      } else if (res.error) {
+        toast.error('Execution error — inspect the console panel.');
+      } else if (res.mode === 'tests') {
+        if (res.allPassed) {
+          toast.success(`All ${res.totalCases} sample cases passed (${res.runtimeMs} ms)`);
+        } else {
+          toast.warning(`${res.passedCases}/${res.totalCases} sample cases passed`);
+        }
+      } else {
+        toast.success(`Playground run finished (${res.runtimeMs} ms)`);
+      }
+    } finally {
+      setRunningMode(null);
+      setSandboxStatus('');
+    }
+  };
+
+  const handleSubmitSolution = async () => {
+    if (!detail || runningMode || !isBrowserSupportedLang) return;
+    if (!runnerMeta?.has_tests || runnerMeta.test_cases.length === 0) {
+      toast.info('No automated test suite for this problem yet — use Run Code or Mark Solved.');
+      return;
+    }
+    if (!currentCode.trim()) {
+      toast.error('Write some code before submitting.');
+      return;
+    }
+    setRunningMode('submit');
+    setRunOutput(null);
+    setSandboxStatus(
+      language === 'python' ? 'Initializing Python (Pyodide)...' : `Judging ${runnerMeta.test_cases.length} cases…`,
+    );
+    try {
+      const res = await runInBrowserSandbox({
+        language: language as SandboxLanguage,
+        code: currentCode,
+        functionName: runnerMeta.function_name,
+        cases: runnerMeta.test_cases,
+        comparator: runnerMeta.comparator || 'exact',
+        mode: 'tests',
+        timeoutMs: 3000,
+        onStatus: setSandboxStatus,
+      });
+      setRunOutput(res);
+
+      const submitRes = await authFetch(`/coding/problems/${detail.id}/submit`, {
+        method: 'POST',
+        body: JSON.stringify({
+          language,
+          code: currentCode,
+          passed_cases: res.passedCases,
+          total_cases: res.totalCases,
+          runtime_ms: Math.max(0, Math.round(res.runtimeMs)),
+          status: res.error || res.timedOut ? 'error' : undefined,
+        }),
+      });
+      const subData = await submitRes.json().catch(() => null);
+      if (!submitRes.ok) {
+        toast.error(extractApiError(subData, 'Could not record submission.'));
+        return;
+      }
+
+      if (subData?.accepted) {
+        setProblems((prev) =>
+          prev.map((p) => (p.id === detail.id ? { ...p, solved: true } : p)),
+        );
+        setDetail((prev) => (prev && prev.id === detail.id ? { ...prev, solved: true } : prev));
+        if (subData.review_schedule) {
+          setConfidenceSaved({
+            rating: subData.review_schedule.confidence_rating || 'good',
+            interval_days: subData.review_schedule.interval_days ?? 1,
+            next_review_at: subData.review_schedule.next_review_at,
+          });
+        }
+        await refreshQueueAndAnalytics();
+        toast.success(`Accepted! ${res.passedCases}/${res.totalCases} test cases passed.`);
+      } else {
+        toast.error(
+          res.timedOut
+            ? 'Time Limit Exceeded (3000ms).'
+            : `${res.passedCases}/${res.totalCases} test cases passed.`,
+        );
+      }
+    } finally {
+      setRunningMode(null);
+      setSandboxStatus('');
+    }
+  };
+
+  const handleConfidenceRating = async (rating: 'again' | 'hard' | 'good' | 'easy') => {
+    if (!detail || confidenceSaving) return;
+    setConfidenceSaving(rating);
+    try {
+      const res = await authFetch(`/coding/problems/${detail.id}/confidence`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(extractApiError(data, 'Failed to update SM-2 schedule.'));
+        return;
+      }
+      setConfidenceSaved({
+        rating,
+        interval_days: data.interval_days,
+        next_review_at: data.next_review_at,
+      });
+      await refreshQueueAndAnalytics();
+      toast.success(`Next review scheduled in ${data.interval_days} day${data.interval_days === 1 ? '' : 's'}`);
+    } catch {
+      toast.error('Network error while saving confidence rating.');
+    } finally {
+      setConfidenceSaving(null);
+    }
+  };
 
   const handleCodeChange = (val: string | undefined) => {
     if (!detail) return;
@@ -688,7 +921,7 @@ export default function CodingProblems() {
                 <CardGridSkeleton count={2} className="lg:grid-cols-2" />
               ) : (
                 <div className="space-y-4">
-                  {/* Honest availability banner */}
+                  {/* Sandbox availability banner */}
                   <div
                     role="status"
                     className="rounded-lg border border-border bg-muted/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -696,10 +929,23 @@ export default function CodingProblems() {
                     <div className="flex items-start gap-2.5">
                       <Info className="size-4 text-primary shrink-0 mt-0.5" />
                       <p className="text-xs text-muted-foreground leading-relaxed">
-                        <strong className="font-medium text-foreground">
-                          Code execution & automated judging are not enabled on the server.
-                        </strong>{' '}
-                        Use the Monaco editor to draft and copy your solution locally, then run and submit directly on LeetCode, GeeksforGeeks, or HackerRank.
+                        {isBrowserSupportedLang ? (
+                          <>
+                            <strong className="font-medium text-foreground">
+                              In-browser sandbox active ({language === 'python' ? 'Python WASM via Pyodide' : language === 'typescript' ? 'TypeScript Web Worker' : 'JavaScript Web Worker'}).
+                            </strong>{' '}
+                            {runnerMeta?.has_tests
+                              ? `Run sample cases or submit against ${runnerMeta.test_cases.length} automated tests locally with 3s timeout protection.`
+                              : 'Playground mode: execute code & inspect stdout locally, or mark solved manually.'}
+                          </>
+                        ) : (
+                          <>
+                            <strong className="font-medium text-foreground">
+                              In-browser execution supports Python, JS, and TS; C++/Java will unlock with Judge0.
+                            </strong>{' '}
+                            Use Monaco as a scratchpad or run on LeetCode/GFG.
+                          </>
+                        )}
                       </p>
                     </div>
                     {detail.links && (
@@ -976,17 +1222,34 @@ export default function CodingProblems() {
 
                         <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-muted/20">
                           <span className="text-[11px] text-muted-foreground">
-                            Drafts auto-save per language. Run &amp; Submit require a code sandbox; use AI Code Review for instant analysis.
+                            {isBrowserSupportedLang
+                              ? sandboxStatus || 'Executes safely inside an isolated browser Web Worker (3s limit).'
+                              : 'In-browser execution supports Python, JS, and TS; C++/Java will unlock with Judge0.'}
                           </span>
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
                               variant="outline"
                               size="sm"
-                              disabled
-                              title="Remote code runner not available on backend"
+                              onClick={handleRunSampleTests}
+                              disabled={!isBrowserSupportedLang || runningMode !== null}
+                              title={
+                                isBrowserSupportedLang
+                                  ? runnerMeta?.has_tests
+                                    ? 'Run sample test cases in browser'
+                                    : 'Run code in Playground mode'
+                                  : 'In-browser execution supports Python, JS, and TS'
+                              }
                             >
-                              <Play className="size-3.5" />
-                              Run (Unavailable)
+                              {runningMode === 'run' ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Play className="size-3.5" />
+                              )}
+                              {runningMode === 'run'
+                                ? 'Running…'
+                                : runnerMeta?.has_tests
+                                  ? 'Run Sample Tests'
+                                  : 'Run Code'}
                             </Button>
                             <Button
                               variant="secondary"
@@ -1003,16 +1266,193 @@ export default function CodingProblems() {
                             </Button>
                             <Button
                               size="sm"
-                              disabled
-                              title="Remote code judging not available on backend"
+                              onClick={handleSubmitSolution}
+                              disabled={
+                                !isBrowserSupportedLang ||
+                                !runnerMeta?.has_tests ||
+                                runningMode !== null
+                              }
+                              title={
+                                !isBrowserSupportedLang
+                                  ? 'In-browser execution supports Python, JS, and TS'
+                                  : !runnerMeta?.has_tests
+                                    ? 'No automated test suite yet — use Run Code or Mark Solved'
+                                    : 'Run full test suite and persist submission'
+                              }
                             >
-                              <Send className="size-3.5" />
-                              Submit (Unavailable)
+                              {runningMode === 'submit' ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Send className="size-3.5" />
+                              )}
+                              {runningMode === 'submit' ? 'Submitting…' : 'Submit Solution'}
                             </Button>
                           </div>
                         </div>
                       </CardContent>
                     </Card>
+
+                    {(sandboxStatus || runOutput) && (
+                      <Card className="shadow-none">
+                        <CardHeader className="pb-2.5 flex flex-row items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <Terminal className="size-4 text-primary" />
+                            <CardTitle className="text-sm font-semibold">
+                              Test Results &amp; Console
+                            </CardTitle>
+                            {runOutput && (
+                              <StatusBadge
+                                tone={
+                                  runOutput.timedOut || runOutput.error
+                                    ? 'danger'
+                                    : runOutput.mode === 'playground'
+                                      ? 'neutral'
+                                      : runOutput.allPassed
+                                        ? 'success'
+                                        : 'warning'
+                                }
+                              >
+                                {runOutput.timedOut
+                                  ? 'Timed Out'
+                                  : runOutput.error
+                                    ? 'Runtime Error'
+                                    : runOutput.mode === 'playground'
+                                      ? 'Playground Output'
+                                      : `${runOutput.passedCases}/${runOutput.totalCases} Passed`}
+                              </StatusBadge>
+                            )}
+                          </div>
+                          {runOutput && (
+                            <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                              {runOutput.runtimeMs} ms
+                            </span>
+                          )}
+                        </CardHeader>
+                        <CardContent className="space-y-3 text-xs">
+                          {sandboxStatus && !runOutput && (
+                            <div className="flex items-center gap-2 text-muted-foreground">
+                              <Loader2 className="size-3.5 animate-spin text-primary" />
+                              <span>{sandboxStatus}</span>
+                            </div>
+                          )}
+
+                          {runOutput?.error && (
+                            <div className="rounded-md border border-destructive/40 bg-destructive-subtle/40 p-3 font-mono text-destructive whitespace-pre-wrap">
+                              {runOutput.error}
+                            </div>
+                          )}
+
+                          {runOutput && runOutput.results.length > 0 && (
+                            <div className="space-y-2">
+                              {runOutput.results.map((tc) => (
+                                <div
+                                  key={tc.index}
+                                  className={cn(
+                                    'rounded-md border p-2.5 space-y-1',
+                                    tc.passed
+                                      ? 'border-success/30 bg-success/5'
+                                      : 'border-destructive/30 bg-destructive-subtle/20',
+                                  )}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium inline-flex items-center gap-1.5">
+                                      {tc.passed ? (
+                                        <CheckCircle2 className="size-3.5 text-success" />
+                                      ) : (
+                                        <XCircle className="size-3.5 text-destructive" />
+                                      )}
+                                      Case {tc.index}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-muted-foreground">
+                                      {tc.runtimeMs} ms
+                                    </span>
+                                  </div>
+                                  <div className="font-mono text-[11px] text-muted-foreground break-all">
+                                    Input: <span className="text-foreground">{JSON.stringify(tc.input)}</span>
+                                  </div>
+                                  <div className="font-mono text-[11px] text-muted-foreground break-all">
+                                    Expected:{' '}
+                                    <span className="text-success">{JSON.stringify(tc.expected)}</span>
+                                    {!tc.passed && !tc.error && (
+                                      <>
+                                        {' · '}Actual:{' '}
+                                        <span className="text-destructive">
+                                          {JSON.stringify(tc.actual)}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                  {tc.error && (
+                                    <div className="font-mono text-[11px] text-destructive">
+                                      Error: {tc.error}
+                                    </div>
+                                  )}
+                                  {tc.stdout && (
+                                    <pre className="font-mono text-[11px] bg-muted/50 rounded p-1.5 whitespace-pre-wrap text-foreground">
+                                      {tc.stdout}
+                                    </pre>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {runOutput && runOutput.stdout && runOutput.results.length === 0 && (
+                            <pre className="font-mono text-xs bg-muted/40 border border-border rounded-md p-3 whitespace-pre-wrap text-foreground">
+                              {runOutput.stdout}
+                            </pre>
+                          )}
+                        </CardContent>
+                      </Card>
+                    )}
+
+                    {(detail.solved || runOutput?.allPassed) && (
+                      <Card className="shadow-none">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                            <CalendarClock className="size-4 text-primary" />
+                            Spaced Repetition Confidence (SM-2)
+                          </CardTitle>
+                          <CardDescription className="text-xs">
+                            Rate how easy this problem felt to schedule your next review interval.
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-2.5">
+                          <div className="flex flex-wrap gap-2">
+                            {(
+                              [
+                                { key: 'again', label: 'Again', tone: 'outline' as const },
+                                { key: 'hard', label: 'Hard', tone: 'outline' as const },
+                                { key: 'good', label: 'Good', tone: 'secondary' as const },
+                                { key: 'easy', label: 'Easy', tone: 'default' as const },
+                              ] as const
+                            ).map((btn) => (
+                              <Button
+                                key={btn.key}
+                                type="button"
+                                size="sm"
+                                variant={btn.tone}
+                                disabled={confidenceSaving !== null}
+                                onClick={() => handleConfidenceRating(btn.key)}
+                              >
+                                {confidenceSaving === btn.key && (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                )}
+                                {btn.label}
+                              </Button>
+                            ))}
+                          </div>
+                          {confidenceSaved && (
+                            <p className="text-xs text-muted-foreground">
+                              Scheduled (<span className="font-medium capitalize">{confidenceSaved.rating}</span>) — next review in{' '}
+                              <span className="font-mono font-medium text-foreground">
+                                {confidenceSaved.interval_days} day{confidenceSaved.interval_days === 1 ? '' : 's'}
+                              </span>.
+                            </p>
+                          )}
+                        </CardContent>
+                      </Card>
+                    )}
 
                     {reviewResult && (
                       <Card className="shadow-none border-primary/30">
@@ -1118,6 +1558,9 @@ export default function CodingProblems() {
                     </TabsTrigger>
                     <TabsTrigger value="bookmarks">
                       Bookmarks ({bookmarkedProblems.length})
+                    </TabsTrigger>
+                    <TabsTrigger value="review">
+                      Due for Review ({reviewQueue?.due_count ?? 0})
                     </TabsTrigger>
                   </TabsList>
                 </div>
@@ -1501,6 +1944,119 @@ export default function CodingProblems() {
                         </CardContent>
                       </Card>
                     ))
+                  )}
+                </TabsContent>
+
+                {/* ── DUE FOR REVIEW (SM-2) TAB ──────────────────────────── */}
+                <TabsContent value="review" className="space-y-4">
+                  {!reviewQueue || (reviewQueue.due_now.length === 0 && reviewQueue.upcoming.length === 0) ? (
+                    <EmptyState
+                      icon={CalendarClock}
+                      title="No spaced repetition reviews scheduled yet"
+                      description="Submit a passing solution or rate your confidence (Again, Hard, Good, Easy) on any solved problem to build your SM-2 review queue."
+                      action={
+                        <Button variant="outline" size="sm" onClick={() => setTab('problems')}>
+                          Browse Problems
+                        </Button>
+                      }
+                    />
+                  ) : (
+                    <>
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-semibold text-foreground">
+                            Due Now ({reviewQueue.due_now.length})
+                          </h3>
+                        </div>
+                        {reviewQueue.due_now.length === 0 ? (
+                          <Card className="shadow-none">
+                            <CardContent className="p-4 text-xs text-muted-foreground">
+                              You&apos;re all caught up! No problems are due right now.
+                            </CardContent>
+                          </Card>
+                        ) : (
+                          reviewQueue.due_now.map((item) => (
+                            <Card key={item.problem_id} className="shadow-none border-warning/30">
+                              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-mono text-muted-foreground">
+                                      #{item.problem_id}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => openProblemDetail(item.problem_id)}
+                                      className="text-sm font-semibold text-foreground hover:text-primary"
+                                    >
+                                      {item.title}
+                                    </button>
+                                    <StatusBadge tone={difficultyTone(item.difficulty)} className="capitalize">
+                                      {item.difficulty}
+                                    </StatusBadge>
+                                    <StatusBadge tone="warning">Due Now</StatusBadge>
+                                  </div>
+                                  <p className="text-xs text-muted-foreground">
+                                    {formatCategory(item.category)} · Last rating: {item.confidence_rating} · Ease {item.ease_factor} · Interval {item.interval_days}d
+                                  </p>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  className="h-8 text-xs shrink-0"
+                                  onClick={() => openProblemDetail(item.problem_id)}
+                                >
+                                  Review Now
+                                </Button>
+                              </CardContent>
+                            </Card>
+                          ))
+                        )}
+                      </div>
+
+                      {reviewQueue.upcoming.length > 0 && (
+                        <div className="space-y-2.5 pt-2">
+                          <h3 className="text-sm font-semibold text-foreground">
+                            Upcoming Reviews ({reviewQueue.upcoming.length})
+                          </h3>
+                          {reviewQueue.upcoming.map((item) => (
+                            <Card key={item.problem_id} className="shadow-none">
+                              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-mono text-muted-foreground">
+                                      #{item.problem_id}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => openProblemDetail(item.problem_id)}
+                                      className="text-sm font-semibold text-foreground hover:text-primary"
+                                    >
+                                      {item.title}
+                                    </button>
+                                    <StatusBadge tone={difficultyTone(item.difficulty)} className="capitalize">
+                                      {item.difficulty}
+                                    </StatusBadge>
+                                    <StatusBadge tone="neutral">
+                                      Next in {item.interval_days}d
+                                    </StatusBadge>
+                                  </div>
+                                  <p className="text-xs text-muted-foreground">
+                                    {formatCategory(item.category)} · Last rating: {item.confidence_rating} · Ease {item.ease_factor}
+                                  </p>
+                                </div>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 text-xs shrink-0"
+                                  onClick={() => openProblemDetail(item.problem_id)}
+                                >
+                                  Open
+                                </Button>
+                              </CardContent>
+                            </Card>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </TabsContent>
               </Tabs>

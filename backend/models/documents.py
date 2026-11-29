@@ -94,6 +94,25 @@ class CodingDraft(Document):
         name = "coding_drafts"
         indexes = ["user_id", "problem_id"]
 
+
+class CodingReviewSchedule(Document):
+    user_id: str
+    problem_id: int
+    ease_factor: float = 2.5
+    interval_days: int = 0
+    repetitions: int = 0
+    confidence_rating: str = "good"
+    next_review_at: datetime = Field(default_factory=_utc_now)
+    last_reviewed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=_utc_now)
+
+    class Settings:
+        name = "coding_review_schedules"
+        indexes = [
+            IndexModel([("user_id", ASCENDING), ("problem_id", ASCENDING)], unique=True),
+            IndexModel([("user_id", ASCENDING), ("next_review_at", ASCENDING)]),
+        ]
+
 class AIInterviewSession(Document):
     user_id: str
     round_type: str
@@ -333,7 +352,7 @@ class CandidateMemory(Document):
 
 
 __beanie_models__ = [
-    User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft,
+    User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft, CodingReviewSchedule,
     AIInterviewSession, AIInterviewMessage, BehavioralStory, CandidateMemory, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
     JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,

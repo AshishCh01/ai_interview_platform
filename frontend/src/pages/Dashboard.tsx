@@ -101,6 +101,7 @@ interface CodingAnalytics {
   total_problems: number;
   problems_solved: number;
   bookmarks: number;
+  due_reviews?: number;
   completion: number;
   easy: { total: number; solved: number };
   medium: { total: number; solved: number };
@@ -353,13 +354,37 @@ export default function Dashboard() {
                 delta={codingStats ? `${codingStats.completion}%` : undefined}
                 hint={
                   codingStats
-                    ? `${codingStats.easy.solved} Easy · ${codingStats.medium.solved} Med · ${codingStats.hard.solved} Hard`
+                    ? codingStats.due_reviews && codingStats.due_reviews > 0
+                      ? `${codingStats.due_reviews} due for SM-2 review · ${codingStats.easy.solved}E / ${codingStats.medium.solved}M / ${codingStats.hard.solved}H`
+                      : `${codingStats.easy.solved} Easy · ${codingStats.medium.solved} Med · ${codingStats.hard.solved} Hard`
                     : 'DSA problem bank'
                 }
                 icon={Code2}
                 tone="default"
               />
             </section>
+
+            {codingStats && (codingStats.due_reviews ?? 0) > 0 && (
+              <section className="rounded-lg border border-warning/35 bg-warning/5 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="size-4 text-warning shrink-0" />
+                  <p className="text-xs text-foreground">
+                    <strong className="font-semibold">
+                      {codingStats.due_reviews} DSA {codingStats.due_reviews === 1 ? 'problem' : 'problems'} due for spaced-repetition review.
+                    </strong>{' '}
+                    <span className="text-muted-foreground">
+                      Re-solve now to lock in retention under your SM-2 schedule.
+                    </span>
+                  </p>
+                </div>
+                <Button asChild size="xs" variant="outline" className="shrink-0">
+                  <Link to="/coding?tab=review">
+                    Review Queue
+                    <ArrowRight className="size-3.5" />
+                  </Link>
+                </Button>
+              </section>
+            )}
 
             {/* Quick Actions */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
