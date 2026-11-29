@@ -12,6 +12,7 @@ from beanie import PydanticObjectId
 
 from backend.models import User, Resume, ResumeAnalysis, ResumeInterviewQuestion, ResumeOptimization
 from backend.auth.dependencies import get_current_user
+from backend.core.config import PROJECT_ROOT
 from backend.models.schemas import (
     ResumeOut, ResumeAnalysisOut, ResumeAnalysisRequest, ResumeInterviewQuestionOut,
 )
@@ -31,7 +32,7 @@ from backend.services.resume_pdf_generator import (
 router = APIRouter(prefix="/resume", tags=["Resume Analysis"])
 
 # Upload directory
-UPLOAD_DIR = Path("uploads/resumes")
+UPLOAD_DIR = PROJECT_ROOT / "uploads" / "resumes"
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
 

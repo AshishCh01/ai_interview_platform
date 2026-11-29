@@ -76,7 +76,7 @@ cd ..
 
 ### 3. Run Locally (Two Terminals)
 
-**Terminal 1 — Backend (run from the project root, not inside `backend/`):**
+**Terminal 1 — Backend (from project root, or `cd backend && uvicorn app:app --reload`):**
 ```powershell
 backend\venv\Scripts\activate
 uvicorn backend.app:app --reload
