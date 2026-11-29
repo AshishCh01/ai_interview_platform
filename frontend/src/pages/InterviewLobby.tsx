@@ -123,9 +123,27 @@ const QUESTION_PRESETS = [
 
 const TIMED_PRESETS = [15, 30, 45];
 
+const LOOP_PRESETS = [
+  {
+    key: 'swe',
+    title: '3-Round SWE Loop',
+    rounds: ['dsa', 'system_design', 'behavioral'],
+    label: 'DSA → System Design → Behavioral',
+  },
+  {
+    key: 'campus',
+    title: 'Campus / Intern Loop',
+    rounds: ['technical', 'behavioral', 'hr'],
+    label: 'Technical → Behavioral → HR',
+  },
+] as const;
+
 export default function InterviewLobby() {
   const [selected, setSelected] = useState<string>('technical');
   const [mode, setMode] = useState<'questions' | 'timed'>('questions');
+  const [launchMode, setLaunchMode] = useState<'single' | 'loop'>('single');
+  const [selectedLoopPreset, setSelectedLoopPreset] = useState<(typeof LOOP_PRESETS)[number]['key']>('swe');
+  const [startingLoop, setStartingLoop] = useState(false);
   const [numQ, setNumQ] = useState<number[]>([5]);
   const [durationMins, setDurationMins] = useState<number>(30);
 
@@ -292,6 +310,48 @@ export default function InterviewLobby() {
     });
   };
 
+  const handleStartLoop = async () => {
+    const preset = LOOP_PRESETS.find((item) => item.key === selectedLoopPreset);
+    if (!preset || startingLoop) return;
+    setStartingLoop(true);
+    try {
+      const data: any = await (async () => {
+        const res = await authFetch('/ai-interview/loops/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            rounds: [...preset.rounds],
+            target_company: '',
+            target_role: '',
+            experience_level: experienceLevel,
+            ...(useResume && activeResume ? { resume_id: activeResume.id, use_resume: true } : { use_resume: false }),
+            ...(jobDescription.trim() ? { job_description: jobDescription.trim() } : {}),
+            max_questions: mode === 'timed' ? 5 : numQ[0],
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(extractApiError(body, `Failed to start onsite loop (${res.status})`));
+        return body;
+      })();
+
+      const first = data.loop.rounds[0];
+      const params = new URLSearchParams({
+        loopId: data.loop_id,
+        sessionId: first.session_id,
+        mode: 'questions',
+        experience_level: experienceLevel,
+        use_resume: String(useResume),
+      });
+      if (useResume && activeResume) params.set('resume_id', activeResume.id);
+      if (jobDescription.trim()) params.set('job_description', jobDescription.trim());
+
+      navigate(`/ai-interview/${first.round_type}?${params.toString()}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not start onsite loop.');
+    } finally {
+      setStartingLoop(false);
+    }
+  };
+
   return (
     <AppShell pageTitle="AI Interview">
       <div className="space-y-6">
@@ -316,6 +376,72 @@ export default function InterviewLobby() {
             </div>
           }
         />
+
+        <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Interview Mode
+              </Label>
+              <p className="text-xs text-muted-foreground mt-1">
+                Practice one round or complete a multi-round onsite loop.
+              </p>
+            </div>
+            <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+              <button
+                type="button"
+                onClick={() => setLaunchMode('single')}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  launchMode === 'single'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                Single Round
+              </button>
+              <button
+                type="button"
+                onClick={() => setLaunchMode('loop')}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  launchMode === 'loop'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                Full Onsite Loop
+              </button>
+            </div>
+          </div>
+
+          {launchMode === 'loop' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {LOOP_PRESETS.map((preset) => {
+                const active = selectedLoopPreset === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => setSelectedLoopPreset(preset.key)}
+                    className={cn(
+                      'text-left rounded-lg border p-3 transition-colors cursor-pointer',
+                      active
+                        ? 'border-primary bg-primary/10 ring-1 ring-primary/25'
+                        : 'border-border bg-background hover:bg-accent/40',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-foreground">{preset.title}</span>
+                      {active && <StatusBadge tone="accent"><Check className="size-3" />Selected</StatusBadge>}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">{preset.label}</p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Round Cards */}
         <section className="space-y-2.5">
@@ -804,14 +930,30 @@ export default function InterviewLobby() {
                   </span>
                 </div>
               )}
-              <Button
-                onClick={handleStart}
-                disabled={!selected || blockedForResumeGrill || quickUploading}
-                className="w-full"
-              >
-                {selectedRound ? `Start ${selectedRound.title}` : 'Select a round'}
-                <ArrowRight className="size-4" />
-              </Button>
+              {launchMode === 'loop' ? (
+                <Button
+                  onClick={handleStartLoop}
+                  disabled={startingLoop || quickUploading}
+                  className="w-full"
+                >
+                  {startingLoop ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <ListChecks className="size-4" />
+                  )}
+                  {startingLoop ? 'Starting Onsite Loop…' : 'Start Full Onsite Loop'}
+                  <ArrowRight className="size-4" />
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleStart}
+                  disabled={!selected || blockedForResumeGrill || quickUploading}
+                  className="w-full"
+                >
+                  {selectedRound ? `Start ${selectedRound.title}` : 'Select a round'}
+                  <ArrowRight className="size-4" />
+                </Button>
+              )}
             </CardContent>
           </Card>
         </section>

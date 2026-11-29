@@ -332,6 +332,25 @@ class BehavioralStory(Document):
         indexes = ["user_id", "competency"]
 
 
+class LoopSession(Document):
+    user_id: str
+    target_company: Optional[str] = None
+    target_role: Optional[str] = None
+    experience_level: str = "fresher"
+    resume_id: Optional[str] = None
+    job_description: Optional[str] = None
+    rounds: List[dict[str, Any]] = Field(default_factory=list)
+    current_round_index: int = 0
+    status: str = "active"
+    hiring_packet: Optional[dict[str, Any]] = None
+    created_at: datetime = Field(default_factory=_utc_now)
+    completed_at: Optional[datetime] = None
+
+    class Settings:
+        name = "loop_sessions"
+        indexes = ["user_id", "status"]
+
+
 class CandidateMemory(Document):
     user_id: str
     topic: str
@@ -355,6 +374,6 @@ __beanie_models__ = [
     User, Question, InterviewSession, SessionAnswer, CodingSubmission, CodingDraft, CodingReviewSchedule,
     AIInterviewSession, AIInterviewMessage, BehavioralStory, CandidateMemory, Resume, ResumeAnalysis,
     ResumeInterviewQuestion, ResumeOptimization,
-    JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken,
+    JobMatchReport, SavedCompany, RoadmapPlan, RevokedToken, LoopSession,
 ]
 

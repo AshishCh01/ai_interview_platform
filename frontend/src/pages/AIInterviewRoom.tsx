@@ -147,6 +147,37 @@ interface InterviewSummary {
   covered_competencies?: string[];
 }
 
+interface LoopRound {
+  round_index: number;
+  round_type: string;
+  max_questions: number;
+  status: 'pending' | 'active' | 'completed';
+  session_id?: string | null;
+  avg_score?: number | null;
+  final_difficulty?: string | null;
+}
+
+interface LoopPacket {
+  overall: number;
+  verdict: string;
+  competencies: Record<string, number>;
+  rounds: Array<{ round_index: number; round_type: string; avg_score: number }>;
+  strengths: string[];
+  gaps: string[];
+  committee_summary?: string | null;
+}
+
+interface LoopState {
+  loop_id: string;
+  target_company?: string | null;
+  target_role?: string | null;
+  experience_level: string;
+  rounds: LoopRound[];
+  current_round_index: number;
+  status: 'active' | 'completed';
+  hiring_packet?: LoopPacket | null;
+}
+
 function diffTone(d?: string | null): 'success' | 'warning' | 'danger' | 'neutral' {
   const val = (d || '').toLowerCase();
   if (val.includes('easy') || val.includes('beginner')) return 'success';
@@ -190,6 +221,8 @@ export default function AIInterviewRoom() {
     .filter(Boolean);
   const customSkillsKey = customSkillsParam.join(',');
   const forceRest = searchParams.get('transport') === 'rest';
+  const loopId = searchParams.get('loopId');
+  const existingLoopSessionId = searchParams.get('sessionId');
   const navigate = useNavigate();
 
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -209,6 +242,8 @@ export default function AIInterviewRoom() {
   const [results, setResults] = useState<InterviewSummary | null>(null);
   const [exportingFmt, setExportingFmt] = useState<'pdf' | 'md' | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [loopState, setLoopState] = useState<LoopState | null>(null);
+  const [advancingLoop, setAdvancingLoop] = useState(false);
 
   // Unified technical & delivery workspace state
   const [codeLang, setCodeLang] = useState<'python' | 'javascript' | 'typescript'>('python');
@@ -318,11 +353,25 @@ export default function AIInterviewRoom() {
     }
   };
 
+  const loadLoopState = useCallback(async () => {
+    if (!loopId) return null;
+    try {
+      const res = await authFetch(`/ai-interview/loops/${encodeURIComponent(loopId)}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      setLoopState(data);
+      return data as LoopState;
+    } catch {
+      return null;
+    }
+  }, [loopId]);
+
   const applySummary = useCallback((summary: InterviewSummary) => {
     setResults(summary);
     setFinished(true);
     setLoading(false);
     setStatusText('');
+    if (loopId) void loadLoopState();
     if (timerRef.current) clearInterval(timerRef.current);
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     if (wsRef.current) {
@@ -330,7 +379,7 @@ export default function AIInterviewRoom() {
       wsRef.current.close();
       wsRef.current = null;
     }
-  }, []);
+  }, [loopId, loadLoopState]);
 
   const connectWebSocket = useCallback(
     (sid: string) => {
@@ -584,6 +633,21 @@ export default function AIInterviewRoom() {
     setErrorMsg('');
     setStatusText('Starting adaptive interview…');
     try {
+      if (loopId && existingLoopSessionId) {
+        setSessionId(existingLoopSessionId);
+        setSessionMode(initialMode);
+        await loadLoopState();
+        setLoading(false);
+        setStatusText('');
+        if (!forceRest) {
+          connectWebSocket(existingLoopSessionId);
+        } else {
+          setWsStatus('rest_fallback');
+          setAgentNote('Existing loop round loaded');
+        }
+        return;
+      }
+
       const res = await authFetch('/ai-interview/start', {
         method: 'POST',
         body: JSON.stringify({
@@ -669,6 +733,10 @@ export default function AIInterviewRoom() {
     speak,
     forceRest,
     connectWebSocket,
+    loopId,
+    existingLoopSessionId,
+    loadLoopState,
+    initialMode,
   ]);
 
   useEffect(() => {
@@ -935,6 +1003,73 @@ export default function AIInterviewRoom() {
     }
   };
 
+  const advanceLoop = async () => {
+    if (!loopId || advancingLoop) return;
+    setAdvancingLoop(true);
+    setErrorMsg('');
+    try {
+      const res = await authFetch(`/ai-interview/loops/${encodeURIComponent(loopId)}/next-round`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.detail || `Could not advance loop (${res.status})`);
+
+      setLoopState(data.loop);
+      if (data.finished) {
+        setLoopState(data.loop);
+        toast.success(`Hiring packet complete: ${data.hiring_packet?.verdict || 'Ready'}`);
+        return;
+      }
+
+      const nextSession = data.next_session;
+      const nextRound = data.loop.rounds[data.loop.current_round_index];
+      const params = new URLSearchParams({
+        loopId,
+        sessionId: nextSession.session_id || nextRound.session_id,
+        mode: 'questions',
+        experience_level: data.loop.experience_level || 'fresher',
+      });
+      if (data.loop.target_company) params.set('company', data.loop.target_company);
+      if (data.loop.target_role) params.set('role', data.loop.target_role);
+      if (data.loop.resume_id) params.set('resume_id', data.loop.resume_id);
+      if (data.loop.use_resume !== undefined) params.set('use_resume', String(data.loop.use_resume));
+      if (data.loop.job_description) params.set('job_description', data.loop.job_description);
+      navigate(`/ai-interview/${nextRound.round_type}?${params.toString()}`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not advance the onsite loop.');
+    } finally {
+      setAdvancingLoop(false);
+    }
+  };
+
+  const exportLoopPacket = async (format: 'pdf' | 'md') => {
+    if (!loopId || exportingFmt) return;
+    setExportingFmt(format);
+    try {
+      const res = await authFetch(
+        `/ai-interview/loops/${encodeURIComponent(loopId)}/export?format=${format}`,
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.detail || `Failed to export hiring packet (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `probeai-hiring-loop-${loopId.slice(-6)}.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported hiring packet (${format.toUpperCase()})`);
+    } catch (err: any) {
+      toast.error(err?.message || `Could not export ${format.toUpperCase()} packet.`);
+    } finally {
+      setExportingFmt(null);
+    }
+  };
+
   const roundTitle = ROUND_TITLES[roundType] || 'AI Interview';
   const sessionHeading = company ? `${company} · ${roundTitle}` : roundTitle;
 
@@ -1008,6 +1143,105 @@ export default function AIInterviewRoom() {
               </div>
             }
           />
+
+          {loopId && loopState && (
+            loopState.status === 'completed' && loopState.hiring_packet ? (
+              <Card className="shadow-none border-primary/30">
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-base">Hiring Committee Packet</CardTitle>
+                      <CardDescription className="text-xs mt-1">
+                        Overall {loopState.hiring_packet.overall}/100 · {loopState.rounds.length} rounds completed
+                      </CardDescription>
+                    </div>
+                    <StatusBadge tone={scoreTone(loopState.hiring_packet.overall)}>
+                      {loopState.hiring_packet.verdict}
+                    </StatusBadge>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {loopState.hiring_packet.committee_summary && (
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      {loopState.hiring_packet.committee_summary}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {Object.entries(loopState.hiring_packet.competencies).map(([name, score]) => (
+                      <div key={name} className="rounded-lg border border-border p-3">
+                        <p className="text-[11px] text-muted-foreground">
+                          {name.replace('_', ' ').replace('_', ' ').toUpperCase()}
+                        </p>
+                        <p className="text-lg font-semibold font-mono tabular-nums mt-1">{score}/100</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-xs font-medium text-foreground mb-2">Per-round scores</p>
+                      <div className="flex flex-wrap gap-2">
+                        {loopState.hiring_packet.rounds.map((round) => (
+                          <StatusBadge key={`${round.round_index}-${round.round_type}`} tone={scoreTone(round.avg_score)}>
+                            R{round.round_index + 1} {round.round_type.replace('_', ' ')} · {round.avg_score}
+                          </StatusBadge>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border p-3">
+                      <p className="text-xs font-medium text-foreground mb-2">Strengths & gaps</p>
+                      <p className="text-xs text-muted-foreground">
+                        {loopState.hiring_packet.strengths.slice(0, 2).join(' ') ||
+                          'No strong areas identified automatically.'}
+                      </p>
+                      {loopState.hiring_packet.gaps[0] && (
+                        <p className="text-xs text-warning mt-1">{loopState.hiring_packet.gaps[0]}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={exportingFmt !== null}
+                      onClick={() => exportLoopPacket('md')}
+                    >
+                      {exportingFmt === 'md' ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                      Export Packet MD
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={exportingFmt !== null}
+                      onClick={() => exportLoopPacket('pdf')}
+                    >
+                      {exportingFmt === 'pdf' ? <Loader2 className="size-3.5 animate-spin" /> : <FileText className="size-3.5" />}
+                      Export Packet PDF
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card className="shadow-none">
+                <CardContent className="py-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-foreground">Round complete</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Round score: {results.avg_score}/100
+                      {loopState.rounds[loopState.current_round_index + 1]
+                        ? ` · Next: ${loopState.rounds[loopState.current_round_index + 1].round_type.replace('_', ' ')}`
+                        : ''}
+                    </p>
+                  </div>
+                  {loopState.rounds[loopState.current_round_index + 1] && (
+                    <Button size="sm" onClick={advanceLoop} disabled={advancingLoop}>
+                      {advancingLoop ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowRight className="size-3.5" />}
+                      Continue to Next Round
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            )
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <MetricCard
@@ -1260,6 +1494,28 @@ export default function AIInterviewRoom() {
   return (
     <AppShell pageTitle={sessionHeading}>
       <div className="flex flex-col gap-4 min-h-[calc(100vh-7.5rem)]">
+        {loopId && loopState && (
+          <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {loopState.rounds.map((round, index) => (
+                <div key={`${round.round_index}-${round.round_type}`} className="flex items-center gap-2">
+                  {index > 0 && <ArrowRight className="size-3 text-muted-foreground" />}
+                  <StatusBadge
+                    tone={
+                      round.status === 'completed'
+                        ? 'success'
+                        : round.status === 'active'
+                          ? 'accent'
+                          : 'neutral'
+                    }
+                  >
+                    Round {index + 1}/{loopState.rounds.length}: {round.round_type.replace('_', ' ').toUpperCase()}
+                  </StatusBadge>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {/* Session Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
           <div className="flex flex-wrap items-center gap-2 min-w-0">

@@ -19,8 +19,20 @@ from backend.ai.state import create_initial_state
 from backend.auth.dependencies import get_current_user
 from backend.auth.jwt_handler import verify_access_token
 from backend.core import gemini_service
-from backend.models import AIInterviewMessage, AIInterviewSession, BehavioralStory, CandidateMemory, User
-from backend.services.interview_export import render_interview_markdown, render_interview_pdf
+from backend.models import (
+    AIInterviewMessage,
+    AIInterviewSession,
+    BehavioralStory,
+    CandidateMemory,
+    LoopSession,
+    User,
+)
+from backend.services.interview_export import (
+    render_hiring_packet_markdown,
+    render_hiring_packet_pdf,
+    render_interview_markdown,
+    render_interview_pdf,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +95,17 @@ class RetryQuestionRequest(BaseModel):
     topic: Optional[str] = None
     difficulty: Optional[str] = None
     previous_score: Optional[float] = None
+
+
+class LoopStartRequest(BaseModel):
+    rounds: list[str] = Field(min_length=1, max_length=6)
+    target_company: Optional[str] = None
+    target_role: Optional[str] = None
+    experience_level: Literal["student_intern", "fresher", "mid", "senior"] = "fresher"
+    resume_id: Optional[str] = None
+    job_description: Optional[str] = Field(default=None, max_length=4000)
+    use_resume: bool = True
+    max_questions: int = Field(default=5, ge=1, le=20)
 
 
 # ─── Shared Session Helpers ───────────────────────────────────────────────────
@@ -524,6 +547,382 @@ async def _get_session_for_user(session_id: str, user_id: str) -> AIInterviewSes
     if not session:
         raise HTTPException(404, "Session not found")
     return session
+
+
+def _serialize_loop(loop: LoopSession) -> dict[str, Any]:
+    return {
+        "id": str(loop.id),
+        "loop_id": str(loop.id),
+        "target_company": loop.target_company,
+        "target_role": loop.target_role,
+        "experience_level": loop.experience_level,
+        "resume_id": loop.resume_id,
+        "job_description": loop.job_description,
+        "rounds": loop.rounds,
+        "current_round_index": loop.current_round_index,
+        "status": loop.status,
+        "hiring_packet": loop.hiring_packet,
+        "created_at": loop.created_at.isoformat() if loop.created_at else None,
+        "completed_at": loop.completed_at.isoformat() if loop.completed_at else None,
+    }
+
+
+async def _get_loop_for_user(loop_id: str, user_id: str) -> LoopSession:
+    try:
+        obj_id = PydanticObjectId(loop_id)
+    except Exception:
+        raise HTTPException(400, "Invalid loop_id format")
+    loop = await LoopSession.find_one(
+        LoopSession.id == obj_id,
+        LoopSession.user_id == user_id,
+    )
+    if not loop:
+        raise HTTPException(404, "Loop session not found")
+    return loop
+
+
+async def _sync_loop_active_round(loop: LoopSession) -> None:
+    if loop.status != "active" or loop.current_round_index >= len(loop.rounds):
+        return
+    active = loop.rounds[loop.current_round_index]
+    session_id = active.get("session_id")
+    if not session_id:
+        return
+    try:
+        session = await _get_session_for_user(session_id, loop.user_id)
+    except HTTPException:
+        return
+    if session.status == "completed":
+        report = await _collect_session_report(session)
+        active["status"] = "completed"
+        active["avg_score"] = round(float(report["avg_score"] or 0), 1)
+        active["final_difficulty"] = report.get("final_difficulty")
+
+
+def _derive_hiring_packet(
+    loop: LoopSession,
+    round_reports: list[dict[str, Any]],
+) -> dict[str, Any]:
+    scores = [
+        round(float(r.get("avg_score") or 0), 1)
+        for r in round_reports
+    ]
+    overall = round(sum(scores) / len(scores), 1) if scores else 0.0
+
+    def round_score(round_type: str) -> float:
+        matching = [
+            float(r.get("avg_score") or 0)
+            for r in round_reports
+            if r.get("round_type") == round_type
+        ]
+        return round(sum(matching) / len(matching), 1) if matching else 0.0
+
+    dsa_score = round_score("dsa")
+    technical_score = round_score("technical")
+    resume_score = round_score("resume_grill")
+    system_score = round_score("system_design")
+    behavioral_score = round_score("behavioral")
+    hr_score = round_score("hr")
+
+    problem_solving = round(sum(v for v in (dsa_score, technical_score, resume_score) if v) / max(
+        len([v for v in (dsa_score, technical_score, resume_score) if v]), 1
+    ), 1)
+    architecture = system_score or overall
+    communication_behavioral = round(sum(v for v in (behavioral_score, hr_score) if v) / max(
+        len([v for v in (behavioral_score, hr_score) if v]), 1
+    ), 1) if (behavioral_score or hr_score) else overall
+    role_company_fit = round(
+        (overall + (behavioral_score or hr_score or overall) + (dsa_score or technical_score or overall)) / 3,
+        1,
+    )
+
+    competencies = {
+        "problem_solving": problem_solving,
+        "architecture": architecture,
+        "communication_behavioral": communication_behavioral,
+        "role_company_fit": role_company_fit,
+    }
+
+    if overall >= 82 and all(score >= 65 for score in scores):
+        verdict = "Strong Hire"
+    elif overall >= 68 and all(score >= 50 for score in scores):
+        verdict = "Hire"
+    elif overall >= 55:
+        verdict = "Lean Hire"
+    else:
+        verdict = "Lean No Hire"
+
+    strengths: list[str] = []
+    gaps: list[str] = []
+    for name, score in competencies.items():
+        label = name.replace("_", " ").title()
+        if score >= 75:
+            strengths.append(f"{label} demonstrated at a strong level ({score}/100).")
+        elif score < 55:
+            gaps.append(f"{label} needs focused follow-up ({score}/100).")
+    for report in round_reports:
+        if float(report.get("avg_score") or 0) < 55:
+            gaps.append(
+                f"{str(report.get('round_type', 'technical')).replace('_', ' ').title()} round "
+                f"was a clear preparation gap ({report.get('avg_score', 0)}/100)."
+            )
+
+    return {
+        "candidate": "Candidate",
+        "target_company": loop.target_company,
+        "target_role": loop.target_role,
+        "experience_level": loop.experience_level,
+        "overall": overall,
+        "verdict": verdict,
+        "competencies": competencies,
+        "rounds": [
+            {
+                "round_index": index,
+                "round_type": report.get("round_type"),
+                "avg_score": report.get("avg_score", 0),
+                "final_difficulty": report.get("final_difficulty"),
+            }
+            for index, report in enumerate(round_reports)
+        ],
+        "strengths": strengths[:6],
+        "gaps": gaps[:8],
+        "committee_summary": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def _enrich_hiring_packet(packet: dict[str, Any]) -> dict[str, Any]:
+    if not gemini_service.HAS_GEMINI:
+        packet["committee_summary"] = (
+            f"The committee assessed {len(packet['rounds'])} rounds with an overall score of "
+            f"{packet['overall']}/100 and reached a deterministic **{packet['verdict']}** recommendation."
+        )
+        return packet
+
+    prompt = (
+        "Write a concise 3-sentence hiring committee summary from this JSON. "
+        "Do not change the overall score or verdict. Preserve the evidence and avoid unsupported claims.\n"
+        f"{json.dumps(packet, ensure_ascii=False)}"
+    )
+    try:
+        data = await gemini_service.generate_json_response(
+            prompt,
+            system_instruction="You summarize interview evidence. Return JSON with one key: committee_summary.",
+        )
+        summary = data.get("committee_summary") if isinstance(data, dict) else None
+        if isinstance(summary, str) and summary.strip():
+            packet["committee_summary"] = summary.strip()[:2000]
+        else:
+            raise ValueError("Gemini returned no committee_summary")
+    except Exception as exc:
+        logger.warning("Hiring packet Gemini enrichment failed, using deterministic summary: %s", exc)
+        packet["committee_summary"] = (
+            f"The committee assessed {len(packet['rounds'])} rounds with an overall score of "
+            f"{packet['overall']}/100 and reached a deterministic **{packet['verdict']}** recommendation."
+        )
+    return packet
+
+
+# ─── Onsite Loop Endpoints ───────────────────────────────────────────────────
+
+@router.post("/loops/start")
+async def start_loop(
+    payload: LoopStartRequest,
+    current_user: User = Depends(get_current_user),
+):
+    normalized_rounds: list[dict[str, Any]] = []
+    for index, round_type in enumerate(payload.rounds):
+        normalized = round_type.strip().lower()
+        if normalized not in VALID_ROUND_TYPES:
+            raise HTTPException(
+                400,
+                f"round_type must be one of {', '.join(VALID_ROUND_TYPES)}",
+            )
+        if normalized == "resume_grill" and not payload.resume_id:
+            raise HTTPException(
+                400,
+                "A resume_grill loop round requires resume_id.",
+            )
+        normalized_rounds.append(
+            {
+                "round_index": index,
+                "round_type": normalized,
+                "max_questions": payload.max_questions,
+                "status": "pending" if index > 0 else "active",
+                "session_id": None,
+                "avg_score": None,
+                "final_difficulty": None,
+            }
+        )
+
+    loop = LoopSession(
+        user_id=str(current_user.id),
+        target_company=payload.target_company,
+        target_role=payload.target_role,
+        experience_level=payload.experience_level,
+        resume_id=payload.resume_id,
+        job_description=payload.job_description,
+        rounds=normalized_rounds,
+        current_round_index=0,
+        status="active",
+    )
+    await loop.insert()
+
+    first = normalized_rounds[0]
+    start_payload = StartRequest(
+        round_type=first["round_type"],
+        target_company=payload.target_company,
+        target_role=payload.target_role,
+        max_questions=payload.max_questions,
+        mode="questions",
+        use_resume=payload.use_resume,
+        resume_id=payload.resume_id,
+        experience_level=payload.experience_level,
+        job_description=payload.job_description,
+    )
+    current_session = await start_interview(start_payload, current_user)
+    first["session_id"] = current_session["session_id"]
+    loop.rounds = normalized_rounds
+    await loop.save()
+
+    return {
+        "loop_id": str(loop.id),
+        "loop": _serialize_loop(loop),
+        "current_session": current_session,
+    }
+
+
+@router.get("/loops")
+async def list_loops(current_user: User = Depends(get_current_user)):
+    loops = await LoopSession.find(
+        LoopSession.user_id == str(current_user.id)
+    ).sort(-LoopSession.created_at).to_list()
+    return {"loops": [_serialize_loop(loop) for loop in loops]}
+
+
+@router.get("/loops/{loop_id}")
+async def get_loop(
+    loop_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    loop = await _get_loop_for_user(loop_id, str(current_user.id))
+    await _sync_loop_active_round(loop)
+    if loop.status == "active" and loop.rounds:
+        loop.rounds = loop.rounds
+        await loop.save()
+    return _serialize_loop(loop)
+
+
+@router.post("/loops/{loop_id}/next-round")
+async def advance_loop(
+    loop_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    loop = await _get_loop_for_user(loop_id, str(current_user.id))
+    if loop.status == "completed":
+        return {
+            "finished": True,
+            "loop": _serialize_loop(loop),
+            "hiring_packet": loop.hiring_packet,
+        }
+
+    index = loop.current_round_index
+    if index >= len(loop.rounds):
+        raise HTTPException(400, "Loop has no active round")
+
+    active_round = loop.rounds[index]
+    session_id = active_round.get("session_id")
+    if not session_id:
+        raise HTTPException(409, "The active round has not started")
+
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    report = await _finalize_session(session)
+    active_round["status"] = "completed"
+    active_round["avg_score"] = round(float(report["avg_score"] or 0), 1)
+    active_round["final_difficulty"] = report.get("final_difficulty")
+
+    next_index = index + 1
+    if next_index >= len(loop.rounds):
+        loop.status = "completed"
+        loop.completed_at = datetime.now(timezone.utc)
+        loop.current_round_index = index
+
+        round_reports: list[dict[str, Any]] = []
+        for round_entry in loop.rounds:
+            rid = round_entry.get("session_id")
+            if not rid:
+                continue
+            rs = await _get_session_for_user(rid, str(current_user.id))
+            rr = await _collect_session_report(rs)
+            rr["avg_score"] = round(float(rr["avg_score"] or 0), 1)
+            round_reports.append(rr)
+
+        packet = _derive_hiring_packet(loop, round_reports)
+        packet = await _enrich_hiring_packet(packet)
+        loop.hiring_packet = packet
+        await loop.save()
+        return {
+            "finished": True,
+            "loop": _serialize_loop(loop),
+            "hiring_packet": packet,
+        }
+
+    next_round = loop.rounds[next_index]
+    next_round["status"] = "active"
+    loop.current_round_index = next_index
+
+    start_payload = StartRequest(
+        round_type=next_round["round_type"],
+        target_company=loop.target_company,
+        target_role=loop.target_role,
+        max_questions=int(next_round.get("max_questions") or 5),
+        mode="questions",
+        use_resume=bool(loop.resume_id),
+        resume_id=loop.resume_id,
+        experience_level=loop.experience_level,
+        job_description=loop.job_description,
+    )
+    next_session = await start_interview(start_payload, current_user)
+    next_round["session_id"] = next_session["session_id"]
+    loop.rounds = loop.rounds
+    await loop.save()
+
+    return {
+        "finished": False,
+        "loop": _serialize_loop(loop),
+        "next_session": next_session,
+    }
+
+
+@router.get("/loops/{loop_id}/export")
+async def export_loop_packet(
+    loop_id: str,
+    format: Literal["pdf", "md"] = Query(default="pdf"),
+    current_user: User = Depends(get_current_user),
+):
+    loop = await _get_loop_for_user(loop_id, str(current_user.id))
+    if loop.status != "completed" or not loop.hiring_packet:
+        raise HTTPException(409, "Hiring packet is available after all loop rounds are completed")
+
+    short_id = str(loop.id)[-6:]
+    if format == "md":
+        content = render_hiring_packet_markdown(loop.hiring_packet)
+        return Response(
+            content=content.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="probeai-hiring-loop-{short_id}.md"'
+            },
+        )
+
+    pdf_bytes = render_hiring_packet_pdf(loop.hiring_packet)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="probeai-hiring-loop-{short_id}.pdf"'
+        },
+    )
 
 
 # ─── REST Endpoints ───────────────────────────────────────────────────────────

@@ -55,6 +55,25 @@ interface PracticeHistoryItem {
   created_at?: string | null;
 }
 
+interface LoopHistoryItem {
+  id: string;
+  target_company?: string | null;
+  target_role?: string | null;
+  experience_level: string;
+  rounds: Array<{
+    round_index: number;
+    round_type: string;
+    status: 'pending' | 'active' | 'completed';
+    avg_score?: number | null;
+  }>;
+  status: 'active' | 'completed';
+  hiring_packet?: {
+    overall: number;
+    verdict: string;
+  } | null;
+  created_at?: string | null;
+}
+
 interface ReportDetail {
   session_id: string;
   avg_score: number;
@@ -96,6 +115,7 @@ function scoreTone(score: number): 'success' | 'warning' | 'danger' {
 export default function InterviewHistory() {
   const [aiHistory, setAiHistory] = useState<AIHistoryItem[]>([]);
   const [practiceHistory, setPracticeHistory] = useState<PracticeHistoryItem[]>([]);
+  const [loopHistory, setLoopHistory] = useState<LoopHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reportOpen, setReportOpen] = useState(false);
@@ -108,19 +128,22 @@ export default function InterviewHistory() {
     setLoading(true);
     setError('');
     try {
-      const [aiRes, prRes] = await Promise.all([
+      const [aiRes, prRes, loopRes] = await Promise.all([
         authFetch('/ai-interview/history'),
         authFetch('/interview/sessions'),
+        authFetch('/ai-interview/loops'),
       ]);
-      if (!aiRes.ok && !prRes.ok) {
+      if (!aiRes.ok && !prRes.ok && !loopRes.ok) {
         throw new Error('Failed to load interview history.');
       }
-      const [aiData, prData] = await Promise.all([
+      const [aiData, prData, loopData] = await Promise.all([
         aiRes.ok ? aiRes.json() : [],
         prRes.ok ? prRes.json() : [],
+        loopRes.ok ? loopRes.json() : { loops: [] },
       ]);
       setAiHistory(Array.isArray(aiData) ? aiData : []);
       setPracticeHistory(Array.isArray(prData) ? prData : []);
+      setLoopHistory(Array.isArray(loopData?.loops) ? loopData.loops : []);
     } catch (err: any) {
       setError(err?.message || 'Unable to load interview history.');
     } finally {
@@ -179,6 +202,7 @@ export default function InterviewHistory() {
           <Tabs defaultValue="ai">
             <TabsList>
               <TabsTrigger value="ai">Adaptive AI ({aiHistory.length})</TabsTrigger>
+              <TabsTrigger value="loops">Onsite Loops ({loopHistory.length})</TabsTrigger>
               <TabsTrigger value="practice">Practice Bank ({practiceHistory.length})</TabsTrigger>
             </TabsList>
 
@@ -251,6 +275,144 @@ export default function InterviewHistory() {
                                 <FileText className="size-3.5" />
                                 View
                               </Button>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">In progress</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+
+            <TabsContent value="loops" className="pt-4">
+              {loopHistory.length === 0 ? (
+                <EmptyState
+                  icon={History}
+                  title="No onsite loops yet"
+                  description="Start a multi-round SWE or campus loop to build a Hiring Committee Packet."
+                  action={
+                    <Button asChild size="sm">
+                      <Link to="/ai-interview">Start Onsite Loop</Link>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Loop</TableHead>
+                        <TableHead>Company / Role</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Round Scores</TableHead>
+                        <TableHead>Verdict</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Packet</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {loopHistory.map((loop) => (
+                        <TableRow key={loop.id}>
+                          <TableCell className="font-medium">
+                            {loop.rounds.length}-Round Onsite
+                            <div className="text-[11px] text-muted-foreground">
+                              {loop.rounds.map((round) => round.round_type.replace('_', ' ')).join(' · ')}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {loop.target_company || 'General'}
+                            {loop.target_role ? ` · ${loop.target_role}` : ''}
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge tone={loop.status === 'completed' ? 'success' : 'warning'}>
+                              {loop.status}
+                            </StatusBadge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              {loop.rounds.map((round) => (
+                                <StatusBadge
+                                  key={`${loop.id}-${round.round_index}`}
+                                  tone={
+                                    typeof round.avg_score === 'number'
+                                      ? scoreTone(round.avg_score)
+                                      : 'neutral'
+                                  }
+                                >
+                                  R{round.round_index + 1}: {typeof round.avg_score === 'number' ? `${round.avg_score}%` : '—'}
+                                </StatusBadge>
+                              ))}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            {loop.hiring_packet ? (
+                              <StatusBadge tone={scoreTone(loop.hiring_packet.overall)}>
+                                {loop.hiring_packet.verdict}
+                              </StatusBadge>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">Pending</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {formatDate(loop.created_at)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {loop.status === 'completed' ? (
+                              <div className="flex justify-end gap-1">
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await authFetch(`/ai-interview/loops/${encodeURIComponent(loop.id)}/export?format=md`);
+                                      if (!res.ok) throw new Error('Markdown export failed');
+                                      const blob = await res.blob();
+                                      const url = URL.createObjectURL(blob);
+                                      const anchor = document.createElement('a');
+                                      anchor.href = url;
+                                      anchor.download = `probeai-hiring-loop-${loop.id.slice(-6)}.md`;
+                                      document.body.appendChild(anchor);
+                                      anchor.click();
+                                      anchor.remove();
+                                      URL.revokeObjectURL(url);
+                                      toast.success('Exported Markdown hiring packet');
+                                    } catch (err: any) {
+                                      toast.error(err?.message || 'Markdown export failed.');
+                                    }
+                                  }}
+                                >
+                                  <Download className="size-3.5" />
+                                  MD
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await authFetch(`/ai-interview/loops/${encodeURIComponent(loop.id)}/export?format=pdf`);
+                                      if (!res.ok) throw new Error('PDF export failed');
+                                      const blob = await res.blob();
+                                      const url = URL.createObjectURL(blob);
+                                      const anchor = document.createElement('a');
+                                      anchor.href = url;
+                                      anchor.download = `probeai-hiring-loop-${loop.id.slice(-6)}.pdf`;
+                                      document.body.appendChild(anchor);
+                                      anchor.click();
+                                      anchor.remove();
+                                      URL.revokeObjectURL(url);
+                                      toast.success('Exported PDF hiring packet');
+                                    } catch (err: any) {
+                                      toast.error(err?.message || 'PDF export failed.');
+                                    }
+                                  }}
+                                >
+                                  <FileText className="size-3.5" />
+                                  PDF
+                                </Button>
+                              </div>
                             ) : (
                               <span className="text-xs text-muted-foreground">In progress</span>
                             )}
