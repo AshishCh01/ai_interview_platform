@@ -2,7 +2,7 @@
 
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from backend.ai.graph import interview_graph
 from backend.ai.metrics import MetricsLogger, TurnMetric
@@ -142,6 +142,8 @@ async def next_turn(
     transport: str = "rest",
     force_end: bool = False,
     metrics_logger: Optional[MetricsLogger] = None,
+    on_event: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+    stream: bool = False,
 ) -> dict[str, Any]:
     """Run one LangGraph agent turn: evaluate answer -> decide -> generate next question or finish."""
     t0 = time.perf_counter()
@@ -154,7 +156,8 @@ async def next_turn(
         "metrics": {},
     }
 
-    updated: InterviewState = await interview_graph.ainvoke(turn_input)
+    run_config = {"configurable": {"on_event": on_event, "stream": stream}} if (on_event or stream) else None
+    updated: InterviewState = await interview_graph.ainvoke(turn_input, config=run_config)
     total_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     evaluation = updated.get("last_evaluation") or {}
@@ -179,6 +182,7 @@ async def next_turn(
             eval_latency_ms=float(metrics_dict.get("eval_latency_ms", 0.0)),
             gen_latency_ms=float(metrics_dict.get("gen_latency_ms", 0.0)),
             total_latency_ms=total_latency_ms,
+            ttft_ms=metrics_dict.get("ttft_ms"),
         )
     )
 

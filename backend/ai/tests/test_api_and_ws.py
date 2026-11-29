@@ -1,0 +1,399 @@
+"""Phase 4 tests: FastAPI REST and WebSocket interview endpoints with in-memory DB fakes."""
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from beanie import PydanticObjectId
+from fastapi.testclient import TestClient
+
+from backend.ai import service as ai_service
+from backend.ai.metrics import MetricsLogger
+from backend.app import app
+from backend.auth.dependencies import get_current_user
+from backend.auth.jwt_handler import create_access_token
+from backend.core import gemini_service
+from backend.routers import ai_interview_router
+
+
+class _FieldExpr:
+    def __init__(self, name: str):
+        self.name = name
+
+    def __eq__(self, other):
+        return ("eq", self.name, other)
+
+    def __lt__(self, other):
+        return ("lt", self.name, other)
+
+    def __neg__(self):
+        return ("desc", self.name)
+
+
+class _InMemoryCollection:
+    def __init__(self):
+        self.docs: list = []
+
+    def clear(self):
+        self.docs.clear()
+
+
+class _FakeQuery:
+    def __init__(self, docs: list):
+        self._docs = list(docs)
+
+    def sort(self, key):
+        if isinstance(key, tuple) and key[0] == "desc":
+            field = key[1]
+            self._docs.sort(key=lambda d: getattr(d, field), reverse=True)
+        else:
+            field = key.name if hasattr(key, "name") else str(key)
+            self._docs.sort(key=lambda d: getattr(d, field))
+        return self
+
+    def limit(self, n: int):
+        self._docs = self._docs[:n]
+        return self
+
+    async def first_or_none(self):
+        return self._docs[0] if self._docs else None
+
+    async def to_list(self):
+        return list(self._docs)
+
+
+def _match_filters(doc, filters) -> bool:
+    for f in filters:
+        if not isinstance(f, tuple):
+            continue
+        op, name, val = f
+        doc_val = getattr(doc, name, None)
+        if op == "eq" and doc_val != val:
+            return False
+        if op == "lt" and not (doc_val < val):
+            return False
+    return True
+
+
+def _setup_fake_db(monkeypatch):
+    sessions_store = _InMemoryCollection()
+    messages_store = _InMemoryCollection()
+    users_store: dict[str, SimpleNamespace] = {}
+
+    class FakeSession:
+        id = _FieldExpr("id")
+        user_id = _FieldExpr("user_id")
+        status = _FieldExpr("status")
+        created_at = _FieldExpr("created_at")
+
+        def __init__(self, **kwargs):
+            self.id = kwargs.get("id", PydanticObjectId())
+            self.user_id = kwargs["user_id"]
+            self.round_type = kwargs["round_type"]
+            self.status = kwargs.get("status", "active")
+            self.target_company = kwargs.get("target_company")
+            self.target_role = kwargs.get("target_role")
+            self.difficulty = kwargs.get("difficulty")
+            self.max_questions = kwargs.get("max_questions", 5)
+            self.current_topic = kwargs.get("current_topic")
+            self.difficulty_history = list(kwargs.get("difficulty_history", []))
+            self.agent_state = kwargs.get("agent_state")
+            self.total_questions = kwargs.get("total_questions", 0)
+            self.avg_score = kwargs.get("avg_score")
+            self.duration_secs = kwargs.get("duration_secs")
+            self.created_at = kwargs.get("created_at", datetime.now(timezone.utc))
+            self.completed_at = kwargs.get("completed_at")
+
+        async def insert(self):
+            sessions_store.docs.append(self)
+            return self
+
+        async def save(self):
+            return self
+
+        @classmethod
+        async def find_one(cls, *filters):
+            for d in sessions_store.docs:
+                if _match_filters(d, filters):
+                    return d
+            return None
+
+        @classmethod
+        def find(cls, *filters):
+            return _FakeQuery([d for d in sessions_store.docs if _match_filters(d, filters)])
+
+    class FakeMessage:
+        session_id = _FieldExpr("session_id")
+        role = _FieldExpr("role")
+        created_at = _FieldExpr("created_at")
+
+        def __init__(self, **kwargs):
+            self.id = PydanticObjectId()
+            self.session_id = kwargs["session_id"]
+            self.role = kwargs["role"]
+            self.content = kwargs["content"]
+            self.score = kwargs.get("score")
+            self.feedback = kwargs.get("feedback")
+            self.strengths = kwargs.get("strengths")
+            self.improvements = kwargs.get("improvements")
+            self.topic = kwargs.get("topic")
+            self.difficulty = kwargs.get("difficulty")
+            self.action = kwargs.get("action")
+            self.created_at = datetime.now(timezone.utc)
+
+        async def insert(self):
+            messages_store.docs.append(self)
+            return self
+
+        @classmethod
+        def find(cls, *filters):
+            return _FakeQuery([d for d in messages_store.docs if _match_filters(d, filters)])
+
+    class FakeUserModel:
+        @classmethod
+        async def get(cls, oid):
+            return users_store.get(str(oid))
+
+    user_a = SimpleNamespace(id=PydanticObjectId(), email="a@test.ai", name="User A", is_active=True)
+    user_b = SimpleNamespace(id=PydanticObjectId(), email="b@test.ai", name="User B", is_active=True)
+    users_store[str(user_a.id)] = user_a
+    users_store[str(user_b.id)] = user_b
+
+    monkeypatch.setattr(ai_interview_router, "AIInterviewSession", FakeSession)
+    monkeypatch.setattr(ai_interview_router, "AIInterviewMessage", FakeMessage)
+    monkeypatch.setattr(ai_interview_router, "User", FakeUserModel)
+
+    async def _no_resume(uid):
+        return None
+
+    monkeypatch.setattr(ai_service, "load_user_resume_context", _no_resume)
+    monkeypatch.setattr(ai_service, "default_metrics_logger", MetricsLogger(enabled=False))
+
+    return user_a, user_b, sessions_store, messages_store
+
+
+def test_rest_auth_required_and_full_lifecycle(monkeypatch):
+    user_a, user_b, _, _ = _setup_fake_db(monkeypatch)
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+
+    # Unauthenticated request rejected
+    unauth = client.post("/ai-interview/start", json={"round_type": "technical"})
+    assert unauth.status_code in (401, 403)
+
+    # Override dependency with user_a
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        start_res = client.post(
+            "/ai-interview/start",
+            json={
+                "round_type": "technical",
+                "target_company": "Google",
+                "target_role": "SDE",
+                "difficulty": "Intermediate",
+                "max_questions": 2,
+            },
+        )
+        assert start_res.status_code == 200
+        s_data = start_res.json()
+        sid = s_data["session_id"]
+        assert s_data["question_number"] == 1
+        assert s_data["difficulty"] == "medium"
+        assert s_data["topic"]
+        assert s_data["action"] == "start"
+        assert s_data["streak"] == {"good": 0, "weak": 0}
+
+        # Turn 1
+        r1 = client.post(
+            "/ai-interview/respond",
+            json={"session_id": sid, "answer": "Use BFS/DFS for graph traversal with O(V+E) complexity."},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["question_number"] == 2
+        assert d1["should_end"] is False
+        assert d1["next_question"]
+        assert "difficulty" in d1 and "topic" in d1 and "action" in d1 and "streak" in d1
+
+        # Turn 2 (hits max_questions=2)
+        r2 = client.post(
+            "/ai-interview/respond",
+            json={"session_id": sid, "answer": "Use dynamic programming memoization to optimize subproblems."},
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["action"] == "finish"
+        assert d2["should_end"] is True
+        assert d2["summary"]["status"] == "completed"
+        assert len(d2["summary"]["difficulty_history"]) >= 2
+
+        # Explicit /end remains idempotent
+        end_res = client.post("/ai-interview/end", json={"session_id": sid})
+        assert end_res.status_code == 200
+        assert end_res.json()["status"] == "completed"
+        assert end_res.json()["total_questions"] == 2
+
+        # Another user cannot access user_a's session
+        app.dependency_overrides[get_current_user] = lambda: user_b
+        other_res = client.post("/ai-interview/end", json={"session_id": sid})
+        assert other_res.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_websocket_auth_rejection_and_ownership(monkeypatch):
+    user_a, user_b, _, _ = _setup_fake_db(monkeypatch)
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        s_data = client.post(
+            "/ai-interview/start",
+            json={"round_type": "technical", "max_questions": 3},
+        ).json()
+        sid = s_data["session_id"]
+    finally:
+        app.dependency_overrides.clear()
+
+    # 1. Missing / bad token rejected
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+        ws.send_json({"type": "auth", "token": "not-a-valid-jwt"})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+        assert err["code"] == "unauthorized"
+
+    # 2. Valid token for wrong user rejected
+    token_b = create_access_token(str(user_b.id))
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+        ws.send_json({"type": "auth", "token": token_b})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+        assert err["code"] == "not_found"
+
+
+def test_websocket_streaming_multiturn_and_reconnect(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    token_a = create_access_token(str(user_a.id))
+
+    async def fake_json(prompt: str, system_instruction: str = None):
+        return {
+            "score": 82,
+            "feedback": "Strong scalable answer.",
+            "strengths": ["Clear complexity analysis"],
+            "improvements": ["Mention failure recovery"],
+            "company_fit": "Good fit.",
+        }
+
+    async def fake_text(prompt: str, system_instruction: str = None):
+        return "Initial streamed interview question."
+
+    async def fake_stream(prompt: str, system_instruction: str = None):
+        for chunk in ["How ", "would ", "you ", "scale ", "this?"]:
+            yield chunk
+
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", True)
+    monkeypatch.setattr(gemini_service, "generate_json_response", fake_json)
+    monkeypatch.setattr(gemini_service, "generate_text_response", fake_text)
+    monkeypatch.setattr(gemini_service, "stream_text_response", fake_stream)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        s_data = client.post(
+            "/ai-interview/start",
+            json={"round_type": "technical", "target_company": "Google", "max_questions": 2},
+        ).json()
+        sid = s_data["session_id"]
+    finally:
+        app.dependency_overrides.clear()
+
+    # Connection 1: answer Q1 and observe streaming events in exact order
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+        ws.send_json({"type": "auth", "token": token_a})
+        snap = ws.receive_json()
+        assert snap["type"] == "session_state"
+        assert snap["question_number"] == 1
+        assert snap["status"] == "active"
+
+        ws.send_json({"type": "answer", "answer": "Use distributed caching and sharding."})
+
+        events = []
+        while True:
+            ev = ws.receive_json()
+            events.append(ev)
+            if ev["type"] == "question_done":
+                break
+
+        types_seen = [e["type"] for e in events]
+        assert types_seen[0] == "status"
+        assert "feedback" in types_seen
+        assert "decision" in types_seen
+        assert types_seen.index("feedback") < types_seen.index("decision")
+        token_events = [e["token"] for e in events if e["type"] == "token"]
+        assert token_events == ["How ", "would ", "you ", "scale ", "this?"]
+        done_ev = events[-1]
+        assert done_ev["question"] == "How would you scale this?"
+        assert done_ev["question_number"] == 2
+        assert done_ev["should_end"] is False
+
+    # Connection 2 (reconnect): restores Q2 state and finishes interview
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws2:
+        ws2.send_json({"type": "auth", "token": token_a})
+        snap2 = ws2.receive_json()
+        assert snap2["type"] == "session_state"
+        assert snap2["question_number"] == 2
+        assert snap2["current_question"] == "How would you scale this?"
+        assert snap2["streak"] == {"good": 1, "weak": 0}
+        assert len(snap2["messages"]) == 4  # Q1, A1, F1, Q2
+
+        ws2.send_json({"type": "answer", "answer": "Add consistent hashing and read replicas."})
+        events2 = []
+        while True:
+            ev = ws2.receive_json()
+            events2.append(ev)
+            if ev["type"] == "question_done":
+                break
+
+        final_ev = events2[-1]
+        assert final_ev["action"] == "finish"
+        assert final_ev["should_end"] is True
+        assert final_ev["summary"]["status"] == "completed"
+        assert final_ev["summary"]["total_questions"] == 2
+
+
+def test_websocket_fallback_without_gemini(monkeypatch):
+    user_a, _, _, _ = _setup_fake_db(monkeypatch)
+    token_a = create_access_token(str(user_a.id))
+    monkeypatch.setattr(gemini_service, "HAS_GEMINI", False)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user_a
+    try:
+        s_data = client.post(
+            "/ai-interview/start",
+            json={"round_type": "hr", "max_questions": 2},
+        ).json()
+        sid = s_data["session_id"]
+    finally:
+        app.dependency_overrides.clear()
+
+    with client.websocket_connect(f"/ws/ai-interview/{sid}") as ws:
+        ws.send_json({"type": "auth", "token": token_a})
+        snap = ws.receive_json()
+        assert snap["type"] == "session_state"
+
+        ws.send_json({"type": "answer", "answer": "I enjoy solving hard problems with collaborative teams."})
+        events = []
+        while True:
+            ev = ws.receive_json()
+            events.append(ev)
+            if ev["type"] == "question_done":
+                break
+
+        types_seen = [e["type"] for e in events]
+        assert "token" not in types_seen  # fallback sends full question in question_done
+        assert "feedback" in types_seen
+        assert "decision" in types_seen
+        assert events[-1]["source"] == "fallback"
+        assert events[-1]["question"]
