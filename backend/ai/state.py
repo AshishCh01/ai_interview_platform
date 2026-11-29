@@ -1,6 +1,7 @@
 """State schema and state initialization/serialization helpers for the LangGraph interview agent."""
 
 import copy
+import time
 from typing import Any, Optional, TypedDict
 
 DIFFICULTY_LEVELS: tuple[str, ...] = ("easy", "medium", "hard")
@@ -60,6 +61,9 @@ class InterviewState(TypedDict, total=False):
 
     question_num: int
     max_questions: int
+    mode: str
+    duration_mins: Optional[int]
+    deadline_ts: Optional[float]
 
     history: list[dict[str, str]]
     current_question: str
@@ -120,12 +124,22 @@ def create_initial_state(
     difficulty: Optional[str] = None,
     company_difficulty: Optional[str] = None,
     max_questions: int = 5,
+    mode: str = "questions",
+    duration_mins: Optional[int] = None,
+    deadline_ts: Optional[float] = None,
     resume_context: Optional[dict[str, Any]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
     transport: str = "rest",
 ) -> InterviewState:
     """Create the initial InterviewState for a new interview session."""
     norm_diff = normalize_difficulty(difficulty, fallback=company_difficulty)
+    norm_mode = "timed" if mode == "timed" else "questions"
+    eff_duration = duration_mins if norm_mode == "timed" else None
+    eff_deadline = deadline_ts
+    if norm_mode == "timed" and eff_deadline is None:
+        eff_duration = eff_duration or 30
+        eff_deadline = time.time() + eff_duration * 60
+
     plan = topics_plan or build_default_topics_plan(topic_pool, max_questions=max_questions)
     first_topic = plan[0]["topic"] if plan else "general engineering"
 
@@ -144,6 +158,9 @@ def create_initial_state(
         asked_per_topic={},
         question_num=1,
         max_questions=max(1, max_questions),
+        mode=norm_mode,
+        duration_mins=eff_duration,
+        deadline_ts=eff_deadline,
         history=[],
         current_question="",
         last_answer="",
@@ -180,6 +197,9 @@ def deserialize_state(raw: Optional[dict[str, Any]]) -> InterviewState:
     data.setdefault("asked_per_topic", {})
     data.setdefault("question_num", 1)
     data.setdefault("max_questions", 5)
+    data.setdefault("mode", "questions")
+    data.setdefault("duration_mins", None)
+    data.setdefault("deadline_ts", None)
     data.setdefault("history", [])
     data.setdefault("action", "start")
     data.setdefault("action_reason", "")

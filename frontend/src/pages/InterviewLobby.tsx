@@ -10,6 +10,10 @@ import {
   BookOpen,
   History,
   Check,
+  Code2,
+  Layers,
+  Clock,
+  ListChecks,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { PageHeader, StatusBadge } from '@/components/shared';
@@ -31,8 +35,22 @@ const ROUNDS = [
     key: 'technical',
     icon: Cpu,
     title: 'Technical Interview',
-    desc: 'Data structures, system architecture, trade-offs, and debugging reasoning.',
+    desc: 'Core CS fundamentals, APIs, databases, debugging, and engineering trade-offs.',
     focus: 'Core Engineering',
+  },
+  {
+    key: 'dsa',
+    icon: Code2,
+    title: 'DSA Round',
+    desc: 'Algorithms, data structures, Big-O optimization, and edge-case walkthroughs.',
+    focus: 'Algorithms & Complexity',
+  },
+  {
+    key: 'system_design',
+    icon: Layers,
+    title: 'System Design',
+    desc: 'Scalable architecture, sharding, caching, queues, and reliability trade-offs.',
+    focus: 'Distributed Architecture',
   },
   {
     key: 'behavioral',
@@ -43,16 +61,31 @@ const ROUNDS = [
   },
 ];
 
+const QUESTION_PRESETS = [
+  { count: 3, label: '3Q Quick', sub: '~8m' },
+  { count: 5, label: '5Q Standard', sub: '~15m' },
+  { count: 10, label: '10Q Deep', sub: '~30m' },
+  { count: 15, label: '15Q Full', sub: '~45m' },
+];
+
+const TIMED_PRESETS = [15, 30, 45];
+
 export default function InterviewLobby() {
   const [selected, setSelected] = useState<string>('technical');
+  const [mode, setMode] = useState<'questions' | 'timed'>('questions');
   const [numQ, setNumQ] = useState<number[]>([5]);
+  const [durationMins, setDurationMins] = useState<number>(30);
   const navigate = useNavigate();
 
   const selectedRound = ROUNDS.find((r) => r.key === selected);
 
   const handleStart = () => {
     if (!selected) return;
-    navigate(`/ai-interview/${selected}?questions=${numQ[0]}`);
+    if (mode === 'timed') {
+      navigate(`/ai-interview/${selected}?mode=timed&duration=${durationMins}`);
+    } else {
+      navigate(`/ai-interview/${selected}?mode=questions&questions=${numQ[0]}`);
+    }
   };
 
   return (
@@ -85,7 +118,7 @@ export default function InterviewLobby() {
           <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
             1. Choose Round Type
           </Label>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             {ROUNDS.map((round) => {
               const Icon = round.icon;
               const isSelected = selected === round.key;
@@ -140,32 +173,119 @@ export default function InterviewLobby() {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <Card className="lg:col-span-7 shadow-none">
             <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <CardTitle className="text-sm font-medium">Session Length</CardTitle>
+                  <CardTitle className="text-sm font-medium">Session Length &amp; Mode</CardTitle>
                   <CardDescription className="text-xs">
-                    Choose between 3 and 10 adaptive questions
+                    {mode === 'questions'
+                      ? 'Choose a quick preset or set 1 to 20 adaptive questions'
+                      : 'Time-boxed session — interviewer wraps up when the timer expires'}
                   </CardDescription>
                 </div>
-                <span className="text-xl font-semibold font-mono tabular-nums text-foreground">
-                  {numQ[0]} <span className="text-xs font-normal text-muted-foreground">questions</span>
-                </span>
+                <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setMode('questions')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                      mode === 'questions'
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <ListChecks className="size-3.5" />
+                    Questions
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('timed')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                      mode === 'timed'
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Clock className="size-3.5" />
+                    Timed
+                  </button>
+                </div>
               </div>
             </CardHeader>
-            <CardContent className="space-y-3">
-              <Slider
-                value={numQ}
-                onValueChange={setNumQ}
-                min={3}
-                max={10}
-                step={1}
-                aria-label="Number of questions"
-              />
-              <div className="flex justify-between text-[11px] font-mono text-muted-foreground">
-                <span>3 (Quick)</span>
-                <span>5 (Standard)</span>
-                <span>10 (Deep)</span>
-              </div>
+            <CardContent className="space-y-4">
+              {mode === 'questions' ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex flex-wrap gap-2">
+                      {QUESTION_PRESETS.map((p) => (
+                        <button
+                          key={p.count}
+                          type="button"
+                          onClick={() => setNumQ([p.count])}
+                          className={cn(
+                            'px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer',
+                            numQ[0] === p.count
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {p.label}{' '}
+                          <span className="text-[10px] opacity-75 font-mono">{p.sub}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-xl font-semibold font-mono tabular-nums text-foreground">
+                      {numQ[0]}{' '}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {numQ[0] === 1 ? 'question' : 'questions'}
+                      </span>
+                    </span>
+                  </div>
+                  <Slider
+                    value={numQ}
+                    onValueChange={setNumQ}
+                    min={1}
+                    max={20}
+                    step={1}
+                    aria-label="Number of questions"
+                  />
+                  <div className="flex justify-between text-[11px] font-mono text-muted-foreground">
+                    <span>1 (Warm-up)</span>
+                    <span>5 (Standard)</span>
+                    <span>10 (Deep)</span>
+                    <span>20 (Marathon)</span>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex flex-wrap gap-2">
+                      {TIMED_PRESETS.map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setDurationMins(mins)}
+                          className={cn(
+                            'px-3 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer',
+                            durationMins === mins
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {mins} min
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-xl font-semibold font-mono tabular-nums text-foreground">
+                      {durationMins}{' '}
+                      <span className="text-xs font-normal text-muted-foreground">minutes</span>
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    The interviewer dynamically adapts difficulty and topics throughout your {durationMins}-minute time box and concludes cleanly when time is up.
+                  </p>
+                </div>
+              )}
             </CardContent>
           </Card>
 

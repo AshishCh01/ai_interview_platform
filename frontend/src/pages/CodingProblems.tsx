@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   Bookmark,
@@ -13,11 +14,14 @@ import {
   Info,
   Layers,
   Lightbulb,
+  Loader2,
   Map as MapIcon,
   Play,
   RotateCcw,
   Search,
   Send,
+  Sparkles,
+  StickyNote,
   Terminal,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -58,6 +62,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
 const MonacoEditor = lazy(() => import('@monaco-editor/react'));
@@ -162,6 +167,20 @@ interface CompanyPath {
   tips: string;
 }
 
+interface CodeReviewResult {
+  score: number;
+  time_complexity: string;
+  space_complexity: string;
+  feedback: string;
+  edge_cases: string[];
+  bugs: string[];
+  eval_source?: 'gemini' | 'fallback' | string;
+}
+
+const draftStorageKey = (problemId: number, lang: EditorLanguage) =>
+  `probeai:coding:draft:${problemId}:${lang}`;
+const notesStorageKey = (problemId: number) => `probeai:coding:notes:${problemId}`;
+
 function difficultyTone(diff: string): 'success' | 'warning' | 'danger' {
   if (diff === 'easy') return 'success';
   if (diff === 'medium') return 'warning';
@@ -213,7 +232,13 @@ export default function CodingProblems() {
 
   const [language, setLanguage] = useState<EditorLanguage>('python');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [notesByProblem, setNotesByProblem] = useState<Record<number, string>>({});
+  const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [solvingId, setSolvingId] = useState<number | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewResult, setReviewResult] = useState<CodeReviewResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -250,13 +275,71 @@ export default function CodingProblems() {
 
   useEffect(() => {
     loadData();
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
   }, [loadData]);
+
+  const scheduleDraftSync = useCallback(
+    (problemId: number, lang: EditorLanguage, codeVal?: string, notesVal?: string) => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      setDraftSyncState('saving');
+      syncTimerRef.current = setTimeout(async () => {
+        try {
+          const res = await authFetch(`/coding/problems/${problemId}/draft`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              language: lang,
+              ...(codeVal !== undefined ? { code: codeVal } : {}),
+              ...(notesVal !== undefined ? { notes: notesVal } : {}),
+            }),
+          });
+          setDraftSyncState(res.ok ? 'saved' : 'idle');
+        } catch {
+          setDraftSyncState('idle');
+        }
+      }, 700);
+    },
+    [],
+  );
 
   const openProblemDetail = async (id: number) => {
     setSelectedId(id);
     setDetailLoading(true);
+    setReviewResult(null);
+    setDraftSyncState('idle');
+
+    // Immediate localStorage restore per (problem_id, language) + notes
+    const localDrafts: Record<string, string> = {};
+    for (const l of LANGUAGES) {
+      try {
+        const stored = localStorage.getItem(draftStorageKey(id, l.key));
+        if (stored !== null) {
+          localDrafts[`${id}:${l.key}`] = stored;
+        }
+      } catch {
+        // ignore storage quota/privacy errors
+      }
+    }
+    let localNotes: string | null = null;
     try {
-      const res = await authFetch(`/coding/problems/${id}`);
+      localNotes = localStorage.getItem(notesStorageKey(id));
+    } catch {
+      localNotes = null;
+    }
+
+    if (Object.keys(localDrafts).length > 0) {
+      setDrafts((prev) => ({ ...prev, ...localDrafts }));
+    }
+    if (localNotes !== null) {
+      setNotesByProblem((prev) => ({ ...prev, [id]: localNotes as string }));
+    }
+
+    try {
+      const [res, draftRes] = await Promise.all([
+        authFetch(`/coding/problems/${id}`),
+        authFetch(`/coding/problems/${id}/draft`),
+      ]);
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         toast.error(extractApiError(data, 'Could not load problem details.'));
@@ -264,10 +347,98 @@ export default function CodingProblems() {
       }
       const summary = problems.find((p) => p.id === id);
       setDetail({ ...summary, ...(data as ProblemDetail) });
+
+      if (draftRes.ok) {
+        const draftData = await draftRes.json().catch(() => null);
+        if (draftData && typeof draftData === 'object') {
+          const serverCodes =
+            draftData.codes && typeof draftData.codes === 'object'
+              ? (draftData.codes as Record<string, string>)
+              : {};
+          const mergedDrafts: Record<string, string> = {};
+          for (const [langKey, codeStr] of Object.entries(serverCodes)) {
+            const stateKey = `${id}:${langKey}`;
+            if (localDrafts[stateKey] === undefined && typeof codeStr === 'string' && codeStr) {
+              mergedDrafts[stateKey] = codeStr;
+              try {
+                localStorage.setItem(draftStorageKey(id, langKey as EditorLanguage), codeStr);
+              } catch {
+                // ignore
+              }
+            }
+          }
+          if (Object.keys(mergedDrafts).length > 0) {
+            setDrafts((prev) => ({ ...prev, ...mergedDrafts }));
+          }
+          if (localNotes === null && typeof draftData.notes === 'string') {
+            setNotesByProblem((prev) => ({ ...prev, [id]: draftData.notes }));
+            try {
+              localStorage.setItem(notesStorageKey(id), draftData.notes);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
     } catch {
       toast.error('Network error while loading problem.');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const toggleSolved = async (prob: ProblemSummary) => {
+    const id = prob.id;
+    setSolvingId(id);
+    try {
+      const activeKey = `${id}:${language}`;
+      const codeForSub = drafts[activeKey] ?? '';
+      const res = await authFetch(`/coding/problems/${id}/solve`, {
+        method: 'POST',
+        body: JSON.stringify({
+          language,
+          code: codeForSub,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(extractApiError(data, 'Failed to update solved status.'));
+        return;
+      }
+      const nextSolved = Boolean(data?.solved);
+      setProblems((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, solved: nextSolved } : p)),
+      );
+      setDetail((prev) => (prev && prev.id === id ? { ...prev, solved: nextSolved } : prev));
+
+      // Re-sync analytics cleanly from server (with optimistic fallback)
+      const aRes = await authFetch('/coding/analytics').catch(() => null);
+      if (aRes && aRes.ok) {
+        setAnalytics(await aRes.json());
+      } else {
+        setAnalytics((prev) => {
+          if (!prev) return prev;
+          const delta = nextSolved ? 1 : -1;
+          const solvedTotal = Math.max(0, prev.problems_solved + delta);
+          const diffKey = prob.difficulty as 'easy' | 'medium' | 'hard';
+          const updatedBucket = prev[diffKey]
+            ? { ...prev[diffKey]!, solved: Math.max(0, prev[diffKey]!.solved + delta) }
+            : prev[diffKey];
+          return {
+            ...prev,
+            problems_solved: solvedTotal,
+            completion: Math.round((solvedTotal / Math.max(prev.total_problems, 1)) * 1000) / 10,
+            ...(diffKey === 'easy' || diffKey === 'medium' || diffKey === 'hard'
+              ? { [diffKey]: updatedBucket }
+              : {}),
+          };
+        });
+      }
+      toast.success(nextSolved ? 'Marked as solved' : 'Marked as unsolved');
+    } catch {
+      toast.error('Unable to update solved status.');
+    } finally {
+      setSolvingId(null);
     }
   };
 
@@ -327,6 +498,33 @@ export default function CodingProblems() {
   const currentCode = detail
     ? drafts[draftKey] ?? getStarterTemplate(detail.title, language)
     : '';
+  const currentNotes = detail ? notesByProblem[detail.id] ?? '' : '';
+
+  const handleCodeChange = (val: string | undefined) => {
+    if (!detail) return;
+    const nextCode = val ?? '';
+    setDrafts((prev) => ({
+      ...prev,
+      [draftKey]: nextCode,
+    }));
+    try {
+      localStorage.setItem(draftStorageKey(detail.id, language), nextCode);
+    } catch {
+      // ignore storage errors
+    }
+    scheduleDraftSync(detail.id, language, nextCode, undefined);
+  };
+
+  const handleNotesChange = (nextNotes: string) => {
+    if (!detail) return;
+    setNotesByProblem((prev) => ({ ...prev, [detail.id]: nextNotes }));
+    try {
+      localStorage.setItem(notesStorageKey(detail.id), nextNotes);
+    } catch {
+      // ignore storage errors
+    }
+    scheduleDraftSync(detail.id, language, undefined, nextNotes);
+  };
 
   const handleCopyCode = async () => {
     try {
@@ -346,7 +544,38 @@ export default function CodingProblems() {
       delete next[draftKey];
       return next;
     });
+    try {
+      localStorage.removeItem(draftStorageKey(detail.id, language));
+    } catch {
+      // ignore
+    }
+    scheduleDraftSync(detail.id, language, '', undefined);
     toast.info('Reset scratchpad to starter template');
+  };
+
+  const handleAiReview = async () => {
+    if (!detail || reviewLoading) return;
+    if (!currentCode.trim()) {
+      toast.error('Write some code before requesting an AI code review.');
+      return;
+    }
+    setReviewLoading(true);
+    try {
+      const res = await authFetch(`/coding/problems/${detail.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ language, code: currentCode }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(extractApiError(data, 'Code review failed.'));
+        return;
+      }
+      setReviewResult(data as CodeReviewResult);
+    } catch {
+      toast.error('Network error while running code review.');
+    } finally {
+      setReviewLoading(false);
+    }
   };
 
   return (
@@ -492,20 +721,40 @@ export default function CodingProblems() {
                             </div>
                             <CardTitle className="text-lg">{detail.title}</CardTitle>
                           </div>
-                          <Button
-                            variant={detail.bookmarked ? 'secondary' : 'outline'}
-                            size="sm"
-                            onClick={() => toggleBookmark(detail.id)}
-                            aria-label={detail.bookmarked ? 'Remove bookmark' : 'Bookmark problem'}
-                          >
-                            <Bookmark
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                            <Button
+                              variant={detail.solved ? 'secondary' : 'default'}
+                              size="sm"
+                              disabled={solvingId === detail.id}
+                              onClick={() => toggleSolved(detail)}
+                              aria-label={detail.solved ? 'Mark problem as unsolved' : 'Mark problem as solved'}
                               className={cn(
-                                'size-3.5',
-                                detail.bookmarked && 'fill-primary text-primary',
+                                detail.solved &&
+                                  'border border-success/40 bg-success/10 text-success hover:bg-success/20',
                               )}
-                            />
-                            {detail.bookmarked ? 'Bookmarked' : 'Bookmark'}
-                          </Button>
+                            >
+                              {solvingId === detail.id ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="size-3.5" />
+                              )}
+                              {detail.solved ? 'Solved' : 'Mark Solved'}
+                            </Button>
+                            <Button
+                              variant={detail.bookmarked ? 'secondary' : 'outline'}
+                              size="sm"
+                              onClick={() => toggleBookmark(detail.id)}
+                              aria-label={detail.bookmarked ? 'Remove bookmark' : 'Bookmark problem'}
+                            >
+                              <Bookmark
+                                className={cn(
+                                  'size-3.5',
+                                  detail.bookmarked && 'fill-primary text-primary',
+                                )}
+                              />
+                              {detail.bookmarked ? 'Bookmarked' : 'Bookmark'}
+                            </Button>
+                          </div>
                         </div>
                       </CardHeader>
 
@@ -615,12 +864,19 @@ export default function CodingProblems() {
                       </CardContent>
                     </Card>
 
-                    {/* Right: Lazy-loaded Monaco Scratchpad */}
-                    <Card className="lg:col-span-6 shadow-none overflow-hidden">
+                    {/* Right: Lazy-loaded Monaco Scratchpad, AI Review & Personal Notes */}
+                    <div className="lg:col-span-6 space-y-4">
+                    <Card className="shadow-none overflow-hidden">
                       <CardHeader className="pb-3 border-b border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <Terminal className="size-4 text-primary" />
                           <CardTitle className="text-sm font-semibold">Solution Scratchpad</CardTitle>
+                          {draftSyncState === 'saving' && (
+                            <span className="text-[11px] text-muted-foreground">Saving…</span>
+                          )}
+                          {draftSyncState === 'saved' && (
+                            <span className="text-[11px] text-success">Saved</span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <Select
@@ -674,12 +930,7 @@ export default function CodingProblems() {
                               language={language}
                               theme={theme === 'dark' ? 'vs-dark' : 'light'}
                               value={currentCode}
-                              onChange={(val) =>
-                                setDrafts((prev) => ({
-                                  ...prev,
-                                  [draftKey]: val ?? '',
-                                }))
-                              }
+                              onChange={handleCodeChange}
                               options={{
                                 minimap: { enabled: false },
                                 fontSize: 13,
@@ -694,9 +945,9 @@ export default function CodingProblems() {
 
                         <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-muted/20">
                           <span className="text-[11px] text-muted-foreground">
-                            Run & Submit are disabled until remote execution is enabled on the backend.
+                            Drafts auto-save per language. Run &amp; Submit require a code sandbox; use AI Code Review for instant analysis.
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Button
                               variant="outline"
                               size="sm"
@@ -705,6 +956,19 @@ export default function CodingProblems() {
                             >
                               <Play className="size-3.5" />
                               Run (Unavailable)
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={handleAiReview}
+                              disabled={reviewLoading}
+                            >
+                              {reviewLoading ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Sparkles className="size-3.5 text-primary" />
+                              )}
+                              {reviewLoading ? 'Reviewing…' : 'AI Code Review'}
                             </Button>
                             <Button
                               size="sm"
@@ -718,6 +982,92 @@ export default function CodingProblems() {
                         </div>
                       </CardContent>
                     </Card>
+
+                    {reviewResult && (
+                      <Card className="shadow-none border-primary/30">
+                        <CardHeader className="pb-2.5 flex flex-row items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="size-4 text-primary" />
+                            <CardTitle className="text-sm font-semibold">AI Code Review</CardTitle>
+                            <StatusBadge tone="neutral">
+                              {reviewResult.eval_source === 'gemini' ? 'Gemini AI' : 'Static Fallback'}
+                            </StatusBadge>
+                          </div>
+                          <StatusBadge
+                            tone={
+                              reviewResult.score >= 75
+                                ? 'success'
+                                : reviewResult.score >= 45
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                            className="font-mono tabular-nums"
+                          >
+                            {reviewResult.score}/100
+                          </StatusBadge>
+                        </CardHeader>
+                        <CardContent className="space-y-3 text-xs">
+                          <div className="flex flex-wrap gap-2">
+                            <StatusBadge tone="success">
+                              <Clock className="size-3" />
+                              Time: {reviewResult.time_complexity}
+                            </StatusBadge>
+                            <StatusBadge tone="accent">
+                              <HardDrive className="size-3" />
+                              Space: {reviewResult.space_complexity}
+                            </StatusBadge>
+                          </div>
+                          <p className="text-sm text-foreground/90 leading-relaxed">
+                            {reviewResult.feedback}
+                          </p>
+                          {reviewResult.bugs.length > 0 && (
+                            <div className="space-y-1.5 rounded-md border border-destructive/30 bg-destructive-subtle/40 p-3">
+                              <p className="font-medium text-destructive flex items-center gap-1.5">
+                                <AlertTriangle className="size-3.5" />
+                                Potential Bugs &amp; Issues
+                              </p>
+                              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
+                                {reviewResult.bugs.map((b, idx) => (
+                                  <li key={idx}>{b}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {reviewResult.edge_cases.length > 0 && (
+                            <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3">
+                              <p className="font-medium text-foreground">Edge Cases to Verify</p>
+                              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
+                                {reviewResult.edge_cases.map((ec, idx) => (
+                                  <li key={idx}>{ec}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    )}
+
+                    <Card className="shadow-none">
+                      <CardHeader className="pb-2.5">
+                        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                          <StickyNote className="size-4 text-primary" />
+                          Personal Notes
+                        </CardTitle>
+                        <CardDescription className="text-xs">
+                          Jot down key invariants, complexity trade-offs, or mistakes to revisit. Syncs automatically.
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent>
+                        <Textarea
+                          aria-label="Personal notes for this problem"
+                          rows={4}
+                          value={currentNotes}
+                          onChange={(e) => handleNotesChange(e.target.value)}
+                          placeholder="e.g., Hash map gives O(n) time / O(n) space; watch out for duplicate indices..."
+                        />
+                      </CardContent>
+                    </Card>
+                    </div>
                   </div>
                 </div>
               )
@@ -974,11 +1324,15 @@ export default function CodingProblems() {
                                 {weekProblems.map((p) => (
                                   <Button
                                     key={p.id}
-                                    variant="outline"
+                                    variant={p.solved ? 'secondary' : 'outline'}
                                     size="sm"
-                                    className="h-7 text-xs gap-1.5"
+                                    className={cn(
+                                      'h-7 text-xs gap-1.5',
+                                      p.solved && 'border-success/40 bg-success/10',
+                                    )}
                                     onClick={() => openProblemDetail(p.id)}
                                   >
+                                    {p.solved && <CheckCircle2 className="size-3 text-success shrink-0" />}
                                     <span>{p.title}</span>
                                     <span
                                       className={cn(

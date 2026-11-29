@@ -34,6 +34,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Textarea } from '@/components/ui/textarea';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
+import { cn } from '@/lib/utils';
 
 const ROUND_TITLES: Record<string, string> = {
   hr: 'HR Interview',
@@ -105,7 +106,9 @@ function formatDuration(secs: number): string {
 export default function AIInterviewRoom() {
   const { roundType = 'technical' } = useParams();
   const [searchParams] = useSearchParams();
-  const maxQ = Math.max(1, parseInt(searchParams.get('questions') || '5', 10) || 5);
+  const initialMode = searchParams.get('mode') === 'timed' ? 'timed' : 'questions';
+  const durationMins = Math.min(90, Math.max(5, parseInt(searchParams.get('duration') || '30', 10) || 30));
+  const maxQ = Math.min(20, Math.max(1, parseInt(searchParams.get('questions') || '5', 10) || 5));
   const company = searchParams.get('company');
   const role = searchParams.get('role');
   const initialDifficulty = searchParams.get('difficulty');
@@ -113,6 +116,9 @@ export default function AIInterviewRoom() {
   const navigate = useNavigate();
 
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionMode, setSessionMode] = useState<'questions' | 'timed'>(initialMode);
+  const [sessionDurationMins, setSessionDurationMins] = useState<number>(durationMins);
+  const [deadlineTs, setDeadlineTs] = useState<number | null>(null);
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [qNum, setQNum] = useState(0);
   const [input, setInput] = useState('');
@@ -123,6 +129,7 @@ export default function AIInterviewRoom() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [timer, setTimer] = useState(0);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [finished, setFinished] = useState(false);
   const [results, setResults] = useState<InterviewSummary | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
@@ -161,7 +168,10 @@ export default function AIInterviewRoom() {
 
   useEffect(() => {
     unmountedRef.current = false;
-    timerRef.current = setInterval(() => setTimer((t) => t + 1), 1000);
+    timerRef.current = setInterval(() => {
+      setTimer((t) => t + 1);
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
     return () => {
       unmountedRef.current = true;
       if (timerRef.current) clearInterval(timerRef.current);
@@ -299,6 +309,9 @@ export default function AIInterviewRoom() {
           if (ev.action_reason) setAgentNote(ev.action_reason);
           if (ev.streak) setStreak(ev.streak);
           if (ev.question_number) setQNum(ev.question_number);
+          if (ev.mode === 'timed' || ev.mode === 'questions') setSessionMode(ev.mode);
+          if (typeof ev.duration_mins === 'number') setSessionDurationMins(ev.duration_mins);
+          if (typeof ev.deadline_ts === 'number') setDeadlineTs(ev.deadline_ts);
 
           if (ev.status === 'completed' && ev.summary) {
             applySummary(ev.summary);
@@ -478,7 +491,9 @@ export default function AIInterviewRoom() {
           target_company: company,
           target_role: role,
           difficulty: initialDifficulty,
-          max_questions: maxQ,
+          max_questions: initialMode === 'timed' ? 20 : maxQ,
+          mode: initialMode,
+          ...(initialMode === 'timed' ? { duration_mins: durationMins } : {}),
         }),
       });
       if (!res.ok) {
@@ -488,6 +503,13 @@ export default function AIInterviewRoom() {
       const data = await res.json();
       setSessionId(data.session_id);
       setQNum(data.question_number || 1);
+      setSessionMode(data.mode === 'timed' ? 'timed' : 'questions');
+      if (typeof data.duration_mins === 'number') setSessionDurationMins(data.duration_mins);
+      if (typeof data.deadline_ts === 'number') {
+        setDeadlineTs(data.deadline_ts);
+      } else if (initialMode === 'timed') {
+        setDeadlineTs(Math.floor(Date.now() / 1000) + durationMins * 60);
+      }
       setCurrentTopic(data.topic || '');
       setCurrentDifficulty(data.difficulty || initialDifficulty || 'medium');
       setLastAction(data.action || 'start');
@@ -516,7 +538,7 @@ export default function AIInterviewRoom() {
       setLoading(false);
       setStatusText('');
     }
-  }, [roundType, company, role, initialDifficulty, maxQ, speak, forceRest, connectWebSocket]);
+  }, [roundType, company, role, initialDifficulty, maxQ, initialMode, durationMins, speak, forceRest, connectWebSocket]);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -831,7 +853,15 @@ export default function AIInterviewRoom() {
   }
 
   // ── Live Interview Room (Yoodli-inspired) ──
-  const progressPct = Math.min(100, Math.round((qNum / maxQ) * 100));
+  const totalTimedSecs = sessionDurationMins * 60;
+  const remainingSecs =
+    sessionMode === 'timed' && deadlineTs !== null
+      ? Math.max(0, Math.round(deadlineTs - nowSec))
+      : null;
+  const progressPct =
+    sessionMode === 'timed' && remainingSecs !== null && totalTimedSecs > 0
+      ? Math.min(100, Math.round(((totalTimedSecs - remainingSecs) / totalTimedSecs) * 100))
+      : Math.min(100, Math.round((qNum / maxQ) * 100));
 
   return (
     <AppShell pageTitle={sessionHeading}>
@@ -844,7 +874,7 @@ export default function AIInterviewRoom() {
             </h1>
             {role && <StatusBadge tone="neutral">{role}</StatusBadge>}
             <StatusBadge tone="accent" className="font-mono tabular-nums">
-              Q{qNum}/{maxQ}
+              {sessionMode === 'timed' ? `Q${qNum} · ${sessionDurationMins}m Timed` : `Q${qNum}/${maxQ}`}
             </StatusBadge>
           </div>
 
@@ -874,9 +904,19 @@ export default function AIInterviewRoom() {
               {ttsEnabled ? 'Voice On' : 'Voice Off'}
             </Button>
 
-            <div className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-mono tabular-nums text-foreground">
+            <div
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-mono tabular-nums',
+                sessionMode === 'timed' && remainingSecs !== null && remainingSecs <= 120
+                  ? 'border-destructive/40 bg-destructive-subtle text-destructive'
+                  : 'border-border bg-card text-foreground',
+              )}
+              title={sessionMode === 'timed' ? 'Time remaining' : 'Elapsed time'}
+            >
               <Clock className="size-3.5 text-muted-foreground" />
-              {formatDuration(timer)}
+              {sessionMode === 'timed' && remainingSecs !== null
+                ? `${formatDuration(remainingSecs)} left`
+                : formatDuration(timer)}
             </div>
 
             {sessionId && (

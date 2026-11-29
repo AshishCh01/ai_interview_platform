@@ -36,6 +36,9 @@ async def start_interview(
     target_role: Optional[str] = None,
     difficulty: Optional[str] = None,
     max_questions: int = 5,
+    mode: str = "questions",
+    duration_mins: Optional[int] = None,
+    deadline_ts: Optional[float] = None,
     user_id: Optional[str] = None,
     resume_context: Optional[dict[str, Any]] = None,
     topics_plan: Optional[list[dict[str, Any]]] = None,
@@ -51,13 +54,14 @@ async def start_interview(
         resume_context = await load_user_resume_context(user_id)
 
     if topics_plan is None:
+        plan_budget = max(max_questions, 10) if mode == "timed" else max_questions
         topics_plan = build_resume_aware_topics_plan(
             topic_pool=pool,
             round_type=round_type,
             company=target_company,
             role=target_role,
             resume_context=resume_context,
-            max_questions=max_questions,
+            max_questions=plan_budget,
         )
 
     state = create_initial_state(
@@ -69,6 +73,9 @@ async def start_interview(
         difficulty=difficulty,
         company_difficulty=company_diff,
         max_questions=max_questions,
+        mode=mode,
+        duration_mins=duration_mins,
+        deadline_ts=deadline_ts,
         resume_context=resume_context,
         topics_plan=topics_plan,
         transport=transport,
@@ -132,6 +139,9 @@ async def start_interview(
         "streak": {"good": 0, "weak": 0},
         "has_resume": bool(resume_context),
         "source": source,
+        "mode": state["mode"],
+        "duration_mins": state.get("duration_mins"),
+        "deadline_ts": state.get("deadline_ts"),
         "state": serialize_state(state),
     }
 
@@ -205,6 +215,9 @@ async def next_turn(
         },
         "source": updated.get("question_source", "fallback"),
         "should_end": bool(updated.get("should_end", False)),
+        "mode": updated.get("mode", "questions"),
+        "duration_mins": updated.get("duration_mins"),
+        "deadline_ts": updated.get("deadline_ts"),
         "metrics": metrics_dict,
         "state": serialize_state(updated),
     }

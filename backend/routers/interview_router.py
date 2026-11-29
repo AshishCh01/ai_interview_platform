@@ -1,14 +1,18 @@
+import logging
 import random
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from beanie import PydanticObjectId
 from beanie.operators import In
 
 from backend.models import Question, InterviewSession, SessionAnswer, User
 from backend.auth.dependencies import get_current_user
+from backend.core import gemini_service
 from backend.data.question_bank import QUESTIONS
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/interview", tags=["Interview"])
 
@@ -18,12 +22,14 @@ DIFFICULTIES = ["easy", "medium", "hard"]
 
 # ─── DB seed helper ───────────────────────────────────────────────────────────
 
-async def seed_questions():
-    """Seed question bank on first run if empty."""
-    count = await Question.count()
-    if count == 0:
-        docs = [Question(**q) for q in QUESTIONS]
-        await Question.insert_many(docs)
+async def seed_questions() -> int:
+    """Idempotently insert any missing questions from QUESTIONS (deduplicated by text)."""
+    existing_docs = await Question.find({}).to_list()
+    existing_texts = {q.text.strip() for q in existing_docs if getattr(q, "text", None)}
+    missing = [Question(**q) for q in QUESTIONS if q["text"].strip() not in existing_texts]
+    if missing:
+        await Question.insert_many(missing)
+    return len(missing)
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -31,7 +37,8 @@ async def seed_questions():
 class StartSessionRequest(BaseModel):
     category: str = "all"
     difficulty: str = "all"
-    num_questions: int = 5
+    num_questions: int = Field(default=5, ge=1, le=20)
+    allow_ai_topup: bool = True
 
 
 class SubmitAnswerRequest(BaseModel):
@@ -106,7 +113,155 @@ def score_answer(question: Question, user_answer: str) -> tuple[float, str]:
     return round(total, 1), " ".join(feedback_parts)
 
 
+async def evaluate_practice_answer(question: Question, user_answer: str) -> dict[str, Any]:
+    """Evaluate a practice answer using Gemini rubric grading with deterministic fallback."""
+    if gemini_service.HAS_GEMINI:
+        prompt = (
+            f"Evaluate the candidate's answer against the interview question rubric.\n\n"
+            f"Category: {question.category} | Difficulty: {question.difficulty}\n"
+            f"Question: {question.text}\n"
+            f"Expected Key Concepts: {question.keywords}\n"
+            f"Reference Answer: {question.sample_answer or 'N/A'}\n\n"
+            f"Candidate's Answer:\n{user_answer}\n\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"score": <number 0-100>, "feedback": "<2-3 concise sentences>", '
+            '"strengths": ["<covered concept or strength>", ...], '
+            '"missing_concepts": ["<missed concept or gap>", ...]}'
+        )
+        try:
+            raw = await gemini_service.generate_json_response(
+                prompt,
+                system_instruction="You are an expert technical interviewer grading a practice answer. Respond with valid JSON only.",
+            )
+            if isinstance(raw, dict):
+                score = round(max(0.0, min(100.0, float(raw.get("score", 0)))), 1)
+                strengths = raw.get("strengths")
+                missing = raw.get("missing_concepts")
+                return {
+                    "score": score,
+                    "feedback": str(raw.get("feedback") or "Evaluation complete."),
+                    "strengths": [str(s) for s in strengths] if isinstance(strengths, list) else [],
+                    "missing_concepts": [str(m) for m in missing] if isinstance(missing, list) else [],
+                    "eval_source": "gemini",
+                }
+        except Exception as exc:
+            logger.warning("Gemini practice answer evaluation failed, using fallback: %s", exc)
+
+    score, feedback = score_answer(question, user_answer)
+    answer_lower = user_answer.lower()
+    kws = [k.strip() for k in (question.keywords or "").split(",") if k.strip()]
+    strengths = [k for k in kws if k.lower() in answer_lower][:4]
+    missing_concepts = [k for k in kws if k.lower() not in answer_lower][:4]
+    return {
+        "score": score,
+        "feedback": feedback,
+        "strengths": strengths,
+        "missing_concepts": missing_concepts,
+        "eval_source": "fallback",
+    }
+
+
+async def _generate_ai_topup_questions(
+    category: str,
+    difficulty: str,
+    needed: int,
+    existing_texts: set[str],
+) -> list[Question]:
+    """Generate and persist up to `needed` supplemental practice questions via Gemini."""
+    if not gemini_service.HAS_GEMINI or needed <= 0:
+        return []
+
+    cat_desc = f"across {', '.join(CATEGORIES)}" if category == "all" else category
+    diff_desc = "mixed (easy, medium, hard)" if difficulty == "all" else difficulty
+    avoid_sample = "; ".join(list(existing_texts)[:12])
+    prompt = (
+        f"Generate {needed} distinct technical/behavioral interview practice questions.\n"
+        f"Category: {cat_desc}\n"
+        f"Difficulty: {diff_desc}\n"
+        f"Do NOT repeat these existing questions: {avoid_sample}\n\n"
+        "Return ONLY a JSON array of objects with keys:\n"
+        '[{"text": "<question>", "category": "<one of dsa|system_design|behavioral|javascript|python|sql>", '
+        '"difficulty": "<easy|medium|hard>", "keywords": "<comma-separated 5-8 keywords>", '
+        '"hint": "<1-sentence hint>", "sample_answer": "<concise 2-3 sentence model answer>"}]'
+    )
+    try:
+        raw = await gemini_service.generate_json_response(
+            prompt,
+            system_instruction="You are an interview curriculum author. Respond with valid JSON array only.",
+        )
+    except Exception as exc:
+        logger.warning("Gemini AI top-up question generation failed: %s", exc)
+        return []
+
+    if not isinstance(raw, list):
+        return []
+
+    created: list[Question] = []
+    for item in raw[:needed]:
+        if not isinstance(item, dict):
+            continue
+        q_text = str(item.get("text") or "").strip()
+        if not q_text or q_text in existing_texts:
+            continue
+        q_cat = str(item.get("category") or "").strip().lower()
+        if q_cat not in CATEGORIES:
+            q_cat = category if category != "all" else "dsa"
+        q_diff = str(item.get("difficulty") or "").strip().lower()
+        if q_diff not in DIFFICULTIES:
+            q_diff = difficulty if difficulty != "all" else "medium"
+        doc = Question(
+            text=q_text,
+            category=q_cat,
+            difficulty=q_diff,
+            keywords=str(item.get("keywords") or q_cat),
+            hint=str(item.get("hint") or "") or None,
+            sample_answer=str(item.get("sample_answer") or "") or None,
+        )
+        await doc.insert()
+        existing_texts.add(q_text)
+        created.append(doc)
+    return created
+
+
 # ─── Routes ───────────────────────────────────────────────────────────────────
+
+@router.get("/availability")
+async def get_availability(
+    category: str = "all",
+    difficulty: str = "all",
+    current_user: User = Depends(get_current_user),
+):
+    """Return matching question counts in the bank by category and difficulty."""
+    if category not in CATEGORIES + ["all"]:
+        raise HTTPException(status_code=400, detail=f"Invalid category. Choose from: {CATEGORIES}")
+    if difficulty not in DIFFICULTIES + ["all"]:
+        raise HTTPException(status_code=400, detail=f"Invalid difficulty. Choose from: {DIFFICULTIES}")
+
+    await seed_questions()
+    all_questions = await Question.find({}).to_list()
+    matching = [
+        q
+        for q in all_questions
+        if (category == "all" or q.category == category)
+        and (difficulty == "all" or q.difficulty == difficulty)
+    ]
+    by_category = {
+        c: len([q for q in all_questions if q.category == c and (difficulty == "all" or q.difficulty == difficulty)])
+        for c in CATEGORIES
+    }
+    by_difficulty = {
+        d: len([q for q in all_questions if q.difficulty == d and (category == "all" or q.category == category)])
+        for d in DIFFICULTIES
+    }
+    return {
+        "category": category,
+        "difficulty": difficulty,
+        "available": len(matching),
+        "total_bank": len(all_questions),
+        "ai_topup_supported": bool(gemini_service.HAS_GEMINI),
+        "by_category": by_category,
+        "by_difficulty": by_difficulty,
+    }
 
 @router.get("/questions")
 async def get_questions(
@@ -152,7 +307,7 @@ async def start_session(
     if payload.difficulty not in DIFFICULTIES + ["all"]:
         raise HTTPException(status_code=400, detail=f"Invalid difficulty. Choose from: {DIFFICULTIES}")
 
-    num = max(1, min(payload.num_questions, 10))
+    num = max(1, min(payload.num_questions, 20))
 
     # Fetch questions
     filters = {}
@@ -162,11 +317,24 @@ async def start_session(
         filters["difficulty"] = payload.difficulty
 
     questions = await Question.find(filters).to_list()
-    
-    if len(questions) < 1:
-        raise HTTPException(status_code=404, detail="No questions available for these filters.")
+    bank_available = len(questions)
 
-    selected = random.sample(questions, min(num, len(questions)))
+    selected = random.sample(questions, min(num, bank_available)) if bank_available > 0 else []
+    ai_generated_count = 0
+
+    if len(selected) < num and payload.allow_ai_topup and gemini_service.HAS_GEMINI:
+        existing_texts = {q.text.strip() for q in questions if getattr(q, "text", None)}
+        topped_up = await _generate_ai_topup_questions(
+            category=payload.category,
+            difficulty=payload.difficulty,
+            needed=num - len(selected),
+            existing_texts=existing_texts,
+        )
+        selected.extend(topped_up)
+        ai_generated_count = len(topped_up)
+
+    if len(selected) < 1:
+        raise HTTPException(status_code=404, detail="No questions available for these filters.")
 
     session = InterviewSession(
         user_id=str(current_user.id),
@@ -182,6 +350,10 @@ async def start_session(
         "category": session.category,
         "difficulty": session.difficulty,
         "num_questions": session.num_questions,
+        "requested_questions": num,
+        "bank_available": bank_available,
+        "ai_generated_count": ai_generated_count,
+        "truncated": session.num_questions < num,
         "questions": [
             {"id": str(q.id), "text": q.text, "category": q.category,
              "difficulty": q.difficulty, "hint": q.hint}
@@ -219,22 +391,25 @@ async def submit_answer(
     if not payload.user_answer or len(payload.user_answer.strip()) < 3:
         raise HTTPException(status_code=400, detail="Answer is too short.")
 
-    score, feedback = score_answer(question, payload.user_answer)
+    eval_res = await evaluate_practice_answer(question, payload.user_answer)
 
     answer = SessionAnswer(
         session_id=str(session.id),
         question_id=str(question.id),
         user_answer=payload.user_answer,
-        ai_score=score,
-        ai_feedback=feedback,
+        ai_score=eval_res["score"],
+        ai_feedback=eval_res["feedback"],
         time_taken=payload.time_taken,
     )
     await answer.insert()
 
     return {
         "answer_id": str(answer.id),
-        "ai_score": score,
-        "ai_feedback": feedback,
+        "ai_score": eval_res["score"],
+        "ai_feedback": eval_res["feedback"],
+        "strengths": eval_res["strengths"],
+        "missing_concepts": eval_res["missing_concepts"],
+        "eval_source": eval_res["eval_source"],
         "question": {"text": question.text, "sample_answer": question.sample_answer},
     }
 

@@ -230,18 +230,29 @@ async def decide(
 
     question_num = int(state.get("question_num") or 1)
     max_questions = int(state.get("max_questions") or 5)
+    mode = state.get("mode") or "questions"
+    deadline_ts = state.get("deadline_ts")
+    duration_mins = state.get("duration_mins")
     topic = state.get("topic", "general engineering")
     topics_plan = list(state.get("topics_plan") or [])
     topic_index = int(state.get("topic_index") or 0)
     asked_per_topic = dict(state.get("asked_per_topic") or {})
 
+    time_expired = bool(mode == "timed" and deadline_ts is not None and time.time() >= float(deadline_ts))
+    budget_reached = (mode != "timed" or deadline_ts is None) and question_num >= max_questions
+
     result: dict[str, Any]
-    if state.get("force_end") or question_num >= max_questions:
-        reason = (
-            "Interview ended by candidate"
-            if state.get("force_end")
-            else f"Completed all {max_questions} planned questions"
-        )
+    if state.get("force_end") or time_expired or budget_reached:
+        if state.get("force_end"):
+            reason = "Interview ended by candidate"
+        elif time_expired:
+            reason = (
+                f"Time limit ({int(duration_mins)} min) reached — wrapping up"
+                if duration_mins
+                else "Time limit reached — wrapping up"
+            )
+        else:
+            reason = f"Completed all {max_questions} planned questions"
         result = {
             "good_streak": good_streak,
             "weak_streak": weak_streak,
