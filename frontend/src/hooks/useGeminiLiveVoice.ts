@@ -5,6 +5,7 @@ export type LiveVoiceStatus =
   | 'idle'
   | 'connecting'
   | 'listening'
+  | 'thinking'
   | 'speaking'
   | 'interrupted'
   | 'muted'
@@ -53,12 +54,25 @@ function toBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function computePcm16Rms(buffer: ArrayBuffer): number {
+  const view = new DataView(buffer);
+  const count = Math.floor(buffer.byteLength / 2);
+  if (count === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < count; i += 1) {
+    const sample = view.getInt16(i * 2, true) / 32768;
+    sum += sample * sample;
+  }
+  return Math.min(1, Math.sqrt(sum / count) * 4);
+}
+
 export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
   const [status, setStatus] = useState<LiveVoiceStatus>('idle');
   const [muted, setMuted] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -71,9 +85,11 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
   const playbackSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const playbackCursorRef = useRef(0);
   const mutedRef = useRef(false);
-  const candidateSpeakingRef = useRef(false);
+  const statusRef = useRef<LiveVoiceStatus>('idle');
+  const lastLevelAtRef = useRef(0);
 
   const updateStatus = useCallback((next: LiveVoiceStatus) => {
+    statusRef.current = next;
     setStatus(next);
     optionsRef.current.onStatus?.(next);
   }, []);
@@ -120,8 +136,11 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
     playbackContextRef.current = null;
     mutedRef.current = false;
     setMuted(false);
-    candidateSpeakingRef.current = false;
-  }, [flushPlayback]);
+    setMicLevel(0);
+    if (statusRef.current !== 'fallback') {
+      updateStatus('idle');
+    }
+  }, [flushPlayback, updateStatus]);
 
   useEffect(() => () => stop(), [stop]);
 
@@ -166,7 +185,9 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
       playbackSourcesRef.current.push(source);
       source.onended = () => {
         playbackSourcesRef.current = playbackSourcesRef.current.filter((item) => item !== source);
-        if (playbackSourcesRef.current.length === 0) updateStatus('listening');
+        if (playbackSourcesRef.current.length === 0) {
+          updateStatus(mutedRef.current ? 'muted' : 'listening');
+        }
       };
       updateStatus('speaking');
     } catch (err) {
@@ -219,11 +240,12 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
       sourceRef.current = source;
 
       const sendPcmChunk = (buffer: ArrayBuffer) => {
-        if (mutedRef.current || wsRef.current?.readyState !== WebSocket.OPEN) return;
-        if (!candidateSpeakingRef.current) {
-          candidateSpeakingRef.current = true;
-          flushPlayback();
+        const now = performance.now();
+        if (now - lastLevelAtRef.current >= 60) {
+          lastLevelAtRef.current = now;
+          setMicLevel(mutedRef.current ? 0 : computePcm16Rms(buffer));
         }
+        if (mutedRef.current || wsRef.current?.readyState !== WebSocket.OPEN) return;
         wsRef.current.send(JSON.stringify({
           type: 'audio',
           data: toBase64(buffer),
@@ -305,6 +327,8 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
       if (message.type === 'status') {
         if (message.status === 'connecting') updateStatus('connecting');
         if (message.status === 'listening') updateStatus('listening');
+        if (message.status === 'thinking') updateStatus('thinking');
+        if (message.status === 'speaking') updateStatus('speaking');
         if (message.status === 'muted') updateStatus('muted');
         return;
       }
@@ -314,7 +338,9 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
       }
       if (message.type === 'interviewer_transcript') {
         optionsRef.current.onInterviewerTranscript?.(message.text || '', Boolean(message.final));
-        updateStatus('speaking');
+        if (!message.final && playbackSourcesRef.current.length > 0) {
+          updateStatus('speaking');
+        }
         return;
       }
       if (message.type === 'audio' && typeof message.data === 'string') {
@@ -328,6 +354,10 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
         return;
       }
       if (message.type === 'error') {
+        if (message.code === 'in_progress' || message.code === 'turn_error') {
+          setErrorMsg(message.message || 'Please try speaking again.');
+          return;
+        }
         const fallbackMessage =
           message.code === 'quota_exceeded'
             ? 'Gemini Live quota exceeded. Falling back to standard interview voice.'
@@ -346,18 +376,19 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
     };
 
     ws.onclose = () => {
-      if (status !== 'fallback') {
+      if (statusRef.current !== 'fallback' && statusRef.current !== 'idle') {
         updateStatus('fallback');
         optionsRef.current.onFallback?.('Gemini Live disconnected. Falling back to standard mode.');
       }
     };
-  }, [flushPlayback, playPcm24, status, stop, updateStatus]);
+  }, [flushPlayback, playPcm24, stop, updateStatus]);
 
   const toggleMute = useCallback(() => {
     const nextMuted = !mutedRef.current;
     mutedRef.current = nextMuted;
     setMuted(nextMuted);
     if (nextMuted) {
+      setMicLevel(0);
       flushPlayback();
       updateStatus('muted');
       if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -372,13 +403,36 @@ export function useGeminiLiveVoice(options: GeminiLiveVoiceOptions = {}) {
     sendBargeIn();
   }, [sendBargeIn]);
 
+  const sendTextAnswer = useCallback((text: string) => {
+    const cleaned = text.trim();
+    if (!cleaned || wsRef.current?.readyState !== WebSocket.OPEN) return false;
+    wsRef.current.send(JSON.stringify({ type: 'text_answer', text: cleaned }));
+    return true;
+  }, []);
+
+  const sendCommand = useCallback((command: 'hint' | 'skip_topic') => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return false;
+    wsRef.current.send(JSON.stringify({ type: 'command', command }));
+    return true;
+  }, []);
+
+  const endSession = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return false;
+    wsRef.current.send(JSON.stringify({ type: 'end' }));
+    return true;
+  }, []);
+
   return {
     status,
     muted,
+    micLevel,
     errorMsg,
     start,
     stop,
     toggleMute,
     interrupt,
+    sendTextAnswer,
+    sendCommand,
+    endSession,
   };
 }

@@ -41,6 +41,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { PageHeader, MetricCard, StatusBadge, ErrorState } from '@/components/shared';
 import { AnswerCoachingActions } from '@/components/shared/AnswerCoachingActions';
 import { DeliveryTelemetryStrip } from '@/components/interview/DeliveryTelemetryStrip';
+import { LiveVoiceStage } from '@/components/interview/LiveVoiceStage';
 import {
   SystemDesignWhiteboard,
   type DiagramSnapshot,
@@ -669,6 +670,22 @@ export default function AIInterviewRoom() {
     },
     onStatus: (status) => setLiveStatus(status),
     onServerEvent: (event) => {
+      if (event.type === 'hint') {
+        setLoading(false);
+        setStatusText('');
+        setLastAction('hint');
+        setAgentNote(`Hint provided on ${event.topic || 'current topic'}`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'hint',
+            content: event.hint,
+            qNum: event.question_number || qNumRef.current,
+            topic: event.topic,
+          },
+        ]);
+        return;
+      }
       if (event.type === 'feedback') {
         setMessages((prev) => [
           ...prev,
@@ -685,6 +702,9 @@ export default function AIInterviewRoom() {
       if (event.type === 'question_done') {
         setLoading(false);
         setStatusText('');
+        if (event.topic) setCurrentTopic(event.topic);
+        if (event.difficulty) setCurrentDifficulty(event.difficulty);
+        if (event.action) setLastAction(event.action);
         if (event.should_end) {
           if (event.summary) applySummary(event.summary);
           return;
@@ -692,6 +712,7 @@ export default function AIInterviewRoom() {
         if (event.question) {
           const nextNum = event.question_number || qNumRef.current + 1;
           setQNum(nextNum);
+          setLiveCandidateText('');
           setMessages((prev) => [
             ...prev,
             {
@@ -711,6 +732,13 @@ export default function AIInterviewRoom() {
       }
     },
   });
+
+  useEffect(() => {
+    if (finished) {
+      liveStartedRef.current = false;
+      liveVoice.stop();
+    }
+  }, [finished, liveVoice.stop]);
 
   useEffect(() => {
     if (liveMode === 'live') {
@@ -958,8 +986,16 @@ export default function AIInterviewRoom() {
     }
     window.speechSynthesis?.cancel();
 
-    const attachments = buildTurnAttachments();
     const answerText = rawText.trim();
+    if (liveMode === 'live' && liveVoice.sendTextAnswer(answerText)) {
+      setErrorMsg('');
+      if (typeof overrideAnswer !== 'string') {
+        setInput('');
+      }
+      return;
+    }
+
+    const attachments = buildTurnAttachments();
     setErrorMsg('');
     setMessages((prev) => [...prev, { role: 'user', content: answerText }]);
     if (typeof overrideAnswer !== 'string') {
@@ -1001,6 +1037,10 @@ export default function AIInterviewRoom() {
     streamingRef.current = false;
     pendingCommandRef.current = command;
     setStatusText(command === 'hint' ? 'Generating targeted hint…' : 'Switching to next topic…');
+
+    if (liveMode === 'live' && liveVoice.sendCommand(command)) {
+      return;
+    }
 
     const attachments = buildTurnAttachments();
     const ws = wsRef.current;
@@ -1083,6 +1123,9 @@ export default function AIInterviewRoom() {
     window.speechSynthesis?.cancel();
     setLoading(true);
     setStatusText('Finalizing session summary…');
+    if (liveMode === 'live' && liveVoice.endSession()) {
+      return;
+    }
     const ws = wsRef.current;
     if (!forceRest && ws && ws.readyState === WebSocket.OPEN) {
       try {
@@ -1661,7 +1704,10 @@ export default function AIInterviewRoom() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setLiveMode('live')}
+                  onClick={() => {
+                    setErrorMsg('');
+                    setLiveMode('live');
+                  }}
                   className={cn(
                     'rounded-md px-2 py-1 text-xs font-medium transition-colors',
                     liveMode === 'live'
@@ -1770,24 +1816,24 @@ export default function AIInterviewRoom() {
         />
 
         {liveMode === 'live' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                Candidate Live Transcript
-              </p>
-              <p className="text-xs text-foreground mt-1 min-h-4">
-                {liveCandidateText || 'Listening…'}
-              </p>
-            </div>
-            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                Interviewer Live Transcript
-              </p>
-              <p className="text-xs text-foreground mt-1 min-h-4">
-                {liveInterviewerText || 'Waiting for interviewer…'}
-              </p>
-            </div>
-          </div>
+          <LiveVoiceStage
+            status={liveStatus}
+            muted={liveVoice.muted}
+            micLevel={liveVoice.micLevel}
+            qNum={qNum}
+            maxQ={maxQ}
+            sessionMode={sessionMode}
+            currentTopic={currentTopic}
+            interviewerText={liveInterviewerText}
+            candidateText={liveCandidateText}
+            onToggleMute={liveVoice.toggleMute}
+            onInterrupt={liveVoice.interrupt}
+            onSendText={(text) => {
+              liveVoice.sendTextAnswer(text);
+            }}
+            onSwitchStandard={() => setLiveMode('standard')}
+            onEndSession={endEarly}
+          />
         )}
 
         {errorMsg && (
