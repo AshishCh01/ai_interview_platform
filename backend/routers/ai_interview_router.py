@@ -1794,28 +1794,44 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
     )
     resume_context = agent_state.get("resume_context")
     job_description = agent_state.get("job_description") or session.job_description
-    system_instruction = build_system_prompt(
-        company=session.target_company,
-        role=session.target_role,
-        round_type=session.round_type,
-        difficulty=agent_state.get("difficulty") or session.difficulty,
-        resume_context=resume_context if isinstance(resume_context, dict) else None,
-        experience_level=agent_state.get("experience_level") or session.experience_level,
-        job_description=job_description,
-        story_context=agent_state.get("story_context"),
+    live_voice_rules = (
+        "\n\n## Real-Time Voice Interview Protocol\n"
+        "- You are speaking aloud in a live, real-time voice interview.\n"
+        "- Keep spoken responses natural, concise, and conversational without markdown or bullet lists.\n"
+        "- When instructed with [ASK_QUESTION]: ask ONLY that exact question clearly and conversationally, then wait silently for the candidate.\n"
+        "- When the candidate finishes speaking an answer: give only a brief, natural 1-sentence acknowledgment "
+        "(for example: 'Got it, thank you — let me note that down and move to the next question.') and DO NOT invent or ask a new question yourself, "
+        "because the orchestrator will immediately provide [ASK_QUESTION] or [INTERVIEW_COMPLETE].\n"
+        "- When instructed with [HINT]: share that hint briefly in a supportive spoken tone.\n"
+        "- When instructed with [INTERVIEW_COMPLETE]: thank the candidate warmly and wrap up the interview in 1-2 sentences."
+    )
+    system_instruction = (
+        build_system_prompt(
+            company=session.target_company,
+            role=session.target_role,
+            round_type=session.round_type,
+            difficulty=agent_state.get("difficulty") or session.difficulty,
+            resume_context=resume_context if isinstance(resume_context, dict) else None,
+            experience_level=agent_state.get("experience_level") or session.experience_level,
+            job_description=job_description,
+            story_context=agent_state.get("story_context"),
+        )
+        + live_voice_rules
     )
 
     candidate_turn_parts: list[str] = []
+    interviewer_turn_parts: list[str] = []
     live_started_ts = time.time()
     barge_in_count = 0
     pause_timestamps: list[float] = []
+    eval_tasks: set[asyncio.Task[Any]] = set()
 
     try:
         async with connect_live_session(system_instruction=system_instruction) as live_session:
             await websocket.send_json({"type": "status", "status": "connecting"})
             await send_live_text(
                 live_session,
-                f"Begin the interview now. Ask the candidate this exact opening question: {opening_question}",
+                f"[ASK_QUESTION] Begin the interview now. Greet the candidate briefly and ask this exact opening question: {opening_question}",
             )
             await websocket.send_json({
                 "type": "interviewer_transcript",
@@ -1824,8 +1840,102 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
             })
             await websocket.send_json({"type": "status", "status": "listening"})
 
+            async def handle_candidate_turn(candidate_answer: str) -> None:
+                nonlocal session, live_started_ts, barge_in_count, pause_timestamps
+                lock = _get_session_lock(session_id)
+                if not await lock.try_acquire():
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "in_progress",
+                        "message": "Previous Live answer is still being processed",
+                    })
+                    return
+                try:
+                    await websocket.send_json({"type": "status", "status": "thinking"})
+                    fresh_session = await AIInterviewSession.find_one(
+                        AIInterviewSession.id == session_obj_id,
+                        AIInterviewSession.user_id == str(user.id),
+                    )
+                    if not fresh_session:
+                        await websocket.send_json({
+                            "type": "error",
+                            "code": "not_found",
+                            "message": "Session no longer exists",
+                        })
+                        return
+                    session = fresh_session
+                    if session.status != "active":
+                        return
+
+                    turn = await _process_answer_turn(
+                        session,
+                        candidate_answer,
+                        transport="live",
+                        delivery_metrics={
+                            "transport": "live",
+                            "live_latency_ms": max(0, round((time.time() - live_started_ts) * 1000)),
+                            "barge_in_count": barge_in_count,
+                            "pause_timestamps": pause_timestamps,
+                        },
+                    )
+                    live_started_ts = time.time()
+                    barge_in_count = 0
+                    pause_timestamps = []
+
+                    if turn["should_end"]:
+                        await send_live_text(
+                            live_session,
+                            "[INTERVIEW_COMPLETE] Thank the candidate warmly for their time and let them know the interview summary is ready.",
+                        )
+                        summary = await _finalize_session(session)
+                        await websocket.send_json({
+                            "type": "question_done",
+                            "question": "",
+                            "action": "finish",
+                            "should_end": True,
+                            "summary": summary,
+                        })
+                    else:
+                        next_question = turn["next_question"]
+                        await websocket.send_json({
+                            "type": "feedback",
+                            "score": turn["score"],
+                            "feedback": turn["feedback"],
+                            "strengths": turn["strengths"],
+                            "improvements": turn["improvements"],
+                        })
+                        await websocket.send_json({
+                            "type": "question_done",
+                            "question": next_question,
+                            "question_number": turn["question_number"],
+                            "topic": turn["topic"],
+                            "difficulty": turn["difficulty"],
+                            "action": turn["action"],
+                            "should_end": False,
+                        })
+                        await websocket.send_json({"type": "status", "status": "speaking"})
+                        await send_live_text(
+                            live_session,
+                            f"[ASK_QUESTION] Ask the candidate this exact next question: {next_question}",
+                        )
+                except Exception as exc:
+                    logger.warning("Live turn processing failed for session %s: %s", session_id, exc)
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "turn_error",
+                        "message": "Could not evaluate that answer. Please try again.",
+                    })
+                    await websocket.send_json({"type": "status", "status": "listening"})
+                finally:
+                    await lock.arelease()
+
+            def schedule_candidate_turn(answer_text: str) -> None:
+                task = asyncio.create_task(handle_candidate_turn(answer_text))
+                eval_tasks.add(task)
+                task.add_done_callback(eval_tasks.discard)
+
             async def receive_client() -> None:
-                nonlocal barge_in_count
+                nonlocal barge_in_count, session
                 while True:
                     raw = await websocket.receive()
                     if raw.get("type") == "websocket.disconnect":
@@ -1851,6 +1961,61 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
                             await send_live_audio(live_session, msg["data"])
                         elif msg_type == "audio_stream_end":
                             await send_live_audio_stream_end(live_session)
+                        elif msg_type == "text_answer" and isinstance(msg.get("text"), str):
+                            typed = msg["text"].strip()
+                            if typed:
+                                await websocket.send_json({
+                                    "type": "candidate_transcript",
+                                    "text": typed,
+                                    "final": True,
+                                })
+                                schedule_candidate_turn(typed)
+                        elif msg_type == "command":
+                            cmd = str(msg.get("command") or "").strip().lower()
+                            if cmd in ("hint", "skip_topic"):
+                                lock = _get_session_lock(session_id)
+                                if await lock.try_acquire():
+                                    try:
+                                        fresh_session = await AIInterviewSession.find_one(
+                                            AIInterviewSession.id == session_obj_id,
+                                            AIInterviewSession.user_id == str(user.id),
+                                        )
+                                        if fresh_session and fresh_session.status == "active":
+                                            session = fresh_session
+                                            cmd_res = await _process_command_turn(
+                                                session=session,
+                                                command=cmd,  # type: ignore[arg-type]
+                                                transport="live",
+                                            )
+                                            if cmd == "hint":
+                                                await websocket.send_json({
+                                                    "type": "hint",
+                                                    "hint": cmd_res.get("hint", ""),
+                                                    "topic": cmd_res.get("topic"),
+                                                    "question_number": cmd_res.get("question_number"),
+                                                })
+                                                await send_live_text(
+                                                    live_session,
+                                                    f"[HINT] Share this brief hint aloud: {cmd_res.get('hint', '')}",
+                                                )
+                                            else:
+                                                next_q = cmd_res.get("next_question", "")
+                                                await websocket.send_json({
+                                                    "type": "question_done",
+                                                    "command": "skip_topic",
+                                                    "question": next_q,
+                                                    "question_number": cmd_res.get("question_number"),
+                                                    "topic": cmd_res.get("topic"),
+                                                    "difficulty": cmd_res.get("difficulty"),
+                                                    "action": cmd_res.get("action"),
+                                                    "should_end": False,
+                                                })
+                                                await send_live_text(
+                                                    live_session,
+                                                    f"[ASK_QUESTION] Smoothly switch topics and ask this exact question: {next_q}",
+                                                )
+                                    finally:
+                                        await lock.arelease()
                         elif msg_type == "barge_in":
                             barge_in_count += 1
                             pause_timestamps.append(time.time())
@@ -1872,6 +2037,7 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
                                 "should_end": True,
                                 "summary": summary,
                             })
+                            return
 
                     if "bytes" in raw:
                         chunk = raw["bytes"]
@@ -1881,148 +2047,102 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
                         )
 
             async def receive_gemini() -> None:
-                nonlocal candidate_turn_parts
-                async for response in live_session.receive():
-                    server_content = getattr(response, "server_content", None)
-                    if server_content is None:
-                        continue
+                nonlocal candidate_turn_parts, interviewer_turn_parts, barge_in_count
+                while True:
+                    received_any = False
+                    async for response in live_session.receive():
+                        received_any = True
+                        server_content = getattr(response, "server_content", None)
+                        if server_content is None:
+                            continue
 
-                    interrupted = bool(getattr(server_content, "interrupted", False))
-                    if interrupted:
-                        barge_in_count += 1
-                        pause_timestamps.append(time.time())
-                        await websocket.send_json({
-                            "type": "interrupted",
-                            "interrupted": True,
-                            "reason": "model_interruption",
-                        })
-
-                    interim = getattr(server_content, "interim_input_transcription", None)
-                    if interim is not None:
-                        interim_text = getattr(interim, "text", None)
-                        if isinstance(interim_text, str) and interim_text.strip():
+                        interrupted = bool(getattr(server_content, "interrupted", False))
+                        if interrupted:
+                            interviewer_turn_parts = []
+                            barge_in_count += 1
+                            pause_timestamps.append(time.time())
                             await websocket.send_json({
-                                "type": "candidate_transcript",
-                                "text": interim_text.strip(),
-                                "final": False,
+                                "type": "interrupted",
+                                "interrupted": True,
+                                "reason": "model_interruption",
                             })
 
-                    input_transcription = getattr(server_content, "input_transcription", None)
-                    if input_transcription is not None:
-                        transcript_text = getattr(input_transcription, "text", None)
-                        if isinstance(transcript_text, str) and transcript_text.strip():
-                            cleaned = transcript_text.strip()
-                            candidate_turn_parts.append(cleaned)
+                        interim = getattr(server_content, "interim_input_transcription", None)
+                        if interim is not None:
+                            interim_text = getattr(interim, "text", None)
+                            if isinstance(interim_text, str) and interim_text.strip():
+                                preview = " ".join([*candidate_turn_parts, interim_text.strip()]).strip()
+                                await websocket.send_json({
+                                    "type": "candidate_transcript",
+                                    "text": preview,
+                                    "final": False,
+                                })
+
+                        input_transcription = getattr(server_content, "input_transcription", None)
+                        if input_transcription is not None:
+                            transcript_text = getattr(input_transcription, "text", None)
+                            if isinstance(transcript_text, str) and transcript_text.strip():
+                                candidate_turn_parts.append(transcript_text.strip())
+                                await websocket.send_json({
+                                    "type": "candidate_transcript",
+                                    "text": " ".join(candidate_turn_parts),
+                                    "final": False,
+                                })
+
+                        output_transcription = getattr(server_content, "output_transcription", None)
+                        if output_transcription is not None:
+                            transcript_text = getattr(output_transcription, "text", None)
+                            if isinstance(transcript_text, str) and transcript_text:
+                                interviewer_turn_parts.append(transcript_text)
+                                accumulated = "".join(interviewer_turn_parts).strip()
+                                if accumulated:
+                                    await websocket.send_json({
+                                        "type": "interviewer_transcript",
+                                        "text": accumulated,
+                                        "final": False,
+                                    })
+
+                        model_turn = getattr(server_content, "model_turn", None)
+                        if model_turn is not None:
+                            for part in getattr(model_turn, "parts", []) or []:
+                                inline = getattr(part, "inline_data", None)
+                                if inline is None:
+                                    continue
+                                data = getattr(inline, "data", None)
+                                encoded = encode_live_audio_chunk(data)
+                                if not encoded:
+                                    continue
+                                await websocket.send_json({
+                                    "type": "audio",
+                                    "mime": "audio/pcm;rate=24000",
+                                    "data": encoded,
+                                })
+
+                        if getattr(server_content, "turn_complete", False):
+                            if interviewer_turn_parts:
+                                final_interviewer_text = "".join(interviewer_turn_parts).strip()
+                                interviewer_turn_parts = []
+                                if final_interviewer_text:
+                                    await websocket.send_json({
+                                        "type": "interviewer_transcript",
+                                        "text": final_interviewer_text,
+                                        "final": True,
+                                    })
+
+                            candidate_answer = " ".join(candidate_turn_parts).strip()
+                            candidate_turn_parts = []
+                            if not candidate_answer:
+                                continue
+
                             await websocket.send_json({
                                 "type": "candidate_transcript",
-                                "text": cleaned,
+                                "text": candidate_answer,
                                 "final": True,
                             })
+                            schedule_candidate_turn(candidate_answer)
 
-                    output_transcription = getattr(server_content, "output_transcription", None)
-                    if output_transcription is not None:
-                        transcript_text = getattr(output_transcription, "text", None)
-                        if isinstance(transcript_text, str) and transcript_text.strip():
-                            await websocket.send_json({
-                                "type": "interviewer_transcript",
-                                "text": transcript_text.strip(),
-                                "final": bool(getattr(server_content, "turn_complete", False)),
-                            })
-
-                    model_turn = getattr(server_content, "model_turn", None)
-                    if model_turn is not None:
-                        for part in getattr(model_turn, "parts", []) or []:
-                            inline = getattr(part, "inline_data", None)
-                            if inline is None:
-                                continue
-                            data = getattr(inline, "data", None)
-                            encoded = encode_live_audio_chunk(data)
-                            if not encoded:
-                                continue
-                            await websocket.send_json({
-                                "type": "audio",
-                                "mime": "audio/pcm;rate=24000",
-                                "data": encoded,
-                            })
-
-                    if getattr(server_content, "turn_complete", False):
-                        candidate_answer = " ".join(candidate_turn_parts).strip()
-                        candidate_turn_parts = []
-                        if not candidate_answer:
-                            continue
-
-                        lock = _get_session_lock(session_id)
-                        if not await lock.try_acquire():
-                            await websocket.send_json({
-                                "type": "error",
-                                "code": "in_progress",
-                                "message": "Previous Live answer is still being processed",
-                            })
-                            continue
-                        try:
-                            fresh_session = await AIInterviewSession.find_one(
-                                AIInterviewSession.id == session_obj_id,
-                                AIInterviewSession.user_id == str(user.id),
-                            )
-                            if not fresh_session:
-                                await websocket.send_json({
-                                    "type": "error",
-                                    "code": "not_found",
-                                    "message": "Session no longer exists",
-                                })
-                                continue
-                            session = fresh_session
-                            if session.status != "active":
-                                continue
-
-                            turn = await _process_answer_turn(
-                                session,
-                                candidate_answer,
-                                transport="live",
-                                delivery_metrics={
-                                    "transport": "live",
-                                    "live_latency_ms": max(0, round((time.time() - live_started_ts) * 1000)),
-                                    "barge_in_count": barge_in_count,
-                                    "pause_timestamps": pause_timestamps,
-                                },
-                            )
-                            live_started_ts = time.time()
-                            barge_in_count = 0
-                            pause_timestamps = []
-
-                            if turn["should_end"]:
-                                summary = await _finalize_session(session)
-                                await websocket.send_json({
-                                    "type": "question_done",
-                                    "question": "",
-                                    "action": "finish",
-                                    "should_end": True,
-                                    "summary": summary,
-                                })
-                            else:
-                                next_question = turn["next_question"]
-                                await websocket.send_json({
-                                    "type": "feedback",
-                                    "score": turn["score"],
-                                    "feedback": turn["feedback"],
-                                    "strengths": turn["strengths"],
-                                    "improvements": turn["improvements"],
-                                })
-                                await websocket.send_json({
-                                    "type": "question_done",
-                                    "question": next_question,
-                                    "question_number": turn["question_number"],
-                                    "topic": turn["topic"],
-                                    "difficulty": turn["difficulty"],
-                                    "action": turn["action"],
-                                    "should_end": False,
-                                })
-                                await send_live_text(
-                                    live_session,
-                                    f"Ask the candidate this exact next question: {next_question}",
-                                )
-                        finally:
-                            await lock.arelease()
+                    if not received_any:
+                        return
 
             client_task = asyncio.create_task(receive_client())
             gemini_task = asyncio.create_task(receive_gemini())
@@ -2032,7 +2152,9 @@ async def live_interview_websocket(websocket: WebSocket, session_id: str):
             )
             for task in pending:
                 task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            for task in list(eval_tasks):
+                task.cancel()
+            await asyncio.gather(*pending, *eval_tasks, return_exceptions=True)
     except WebSocketDisconnect:
         logger.info("Live voice WebSocket disconnected for session %s", session_id)
     except LiveQuotaError as exc:

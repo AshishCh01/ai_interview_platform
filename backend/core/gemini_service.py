@@ -22,6 +22,7 @@ if settings.gemini_api_key and settings.gemini_api_key != "your-gemini-key":
         client = genai.Client(
             api_key=settings.gemini_api_key,
             http_options=types.HttpOptions(
+                api_version="v1beta",
                 retry_options=types.HttpRetryOptions(attempts=2),
             ),
         )

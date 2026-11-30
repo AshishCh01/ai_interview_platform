@@ -254,3 +254,142 @@ def test_live_transcript_turn_persists_to_interview_message(monkeypatch):
     assert candidate.delivery_metrics["transport"] == "live"
     assert candidate.delivery_metrics["barge_in_count"] == 1
     assert result["next_question"] == "How would you scale that design?"
+
+
+def test_live_websocket_stays_open_across_multiple_turns(monkeypatch):
+    user = SimpleNamespace(
+        id=PydanticObjectId(),
+        email="live-multi@test.ai",
+        name="Live Multi",
+        is_active=True,
+    )
+    token = create_access_token(str(user.id))
+    session_id = PydanticObjectId()
+    session = SimpleNamespace(
+        id=session_id,
+        user_id=str(user.id),
+        status="active",
+        target_company="Google",
+        target_role="SWE",
+        round_type="technical",
+        difficulty="medium",
+        experience_level="fresher",
+        job_description=None,
+        agent_state={"difficulty": "medium", "topic": "hashing"},
+        current_topic="hashing",
+        difficulty_history=["medium"],
+        total_questions=1,
+    )
+
+    class FakeUser:
+        @classmethod
+        async def get(cls, oid):
+            return user
+
+    class FakeSession:
+        id = _FieldExpr("id")
+        user_id = _FieldExpr("user_id")
+
+        @classmethod
+        async def find_one(cls, *filters):
+            return session
+
+    class FakeMsgQuery:
+        def sort(self, *args):
+            return self
+
+        async def first_or_none(self):
+            return SimpleNamespace(content="What is a hash table?")
+
+    class FakeMessage:
+        session_id = _FieldExpr("session_id")
+        role = _FieldExpr("role")
+        created_at = _FieldExpr("created_at")
+
+        @classmethod
+        def find(cls, *filters):
+            return FakeMsgQuery()
+
+    class FakeLiveSession:
+        def __init__(self):
+            self.sent_texts = []
+            self._turn = 0
+
+        async def send_realtime_input(self, **kwargs):
+            if "text" in kwargs:
+                self.sent_texts.append(kwargs["text"])
+
+        async def receive(self):
+            self._turn += 1
+            if self._turn == 1:
+                # Opening question finishes with turn_complete=True (this used to exit the WS loop!)
+                yield SimpleNamespace(
+                    server_content=SimpleNamespace(
+                        output_transcription=SimpleNamespace(text="What is a hash table?"),
+                        input_transcription=None,
+                        interim_input_transcription=None,
+                        model_turn=None,
+                        interrupted=False,
+                        turn_complete=True,
+                    )
+                )
+                return
+            if self._turn == 2:
+                # Candidate answers and Gemini acknowledges
+                yield SimpleNamespace(
+                    server_content=SimpleNamespace(
+                        input_transcription=SimpleNamespace(text="It maps keys to values in O(1) average time."),
+                        output_transcription=SimpleNamespace(text="Got it, thank you."),
+                        interim_input_transcription=None,
+                        model_turn=None,
+                        interrupted=False,
+                        turn_complete=True,
+                    )
+                )
+                return
+            await asyncio.sleep(10)
+            if False:
+                yield None
+
+    fake_live = FakeLiveSession()
+
+    @asynccontextmanager
+    async def fake_connect_live_session(*, system_instruction, model=None):
+        yield fake_live
+
+    async def fake_process_answer_turn(sess, candidate_answer, **kwargs):
+        return {
+            "score": 85,
+            "feedback": "Accurate explanation.",
+            "strengths": ["Mentioned O(1)"],
+            "improvements": [],
+            "next_question": "How do you handle hash collisions?",
+            "question_number": 2,
+            "topic": "hashing",
+            "difficulty": "medium",
+            "action": "ask_same",
+            "should_end": False,
+        }
+
+    monkeypatch.setattr(ai_interview_router, "User", FakeUser)
+    monkeypatch.setattr(ai_interview_router, "AIInterviewSession", FakeSession)
+    monkeypatch.setattr(ai_interview_router, "AIInterviewMessage", FakeMessage)
+    monkeypatch.setattr(ai_interview_router, "live_is_available", lambda: True)
+    monkeypatch.setattr(ai_interview_router, "connect_live_session", fake_connect_live_session)
+    monkeypatch.setattr(ai_interview_router, "_process_answer_turn", fake_process_answer_turn)
+
+    client = TestClient(app)
+    with client.websocket_connect(f"/ws/ai-interview/{session_id}/live") as ws:
+        ws.send_json({"type": "auth", "token": token})
+        seen = []
+        for _ in range(12):
+            ev = ws.receive_json()
+            seen.append(ev)
+            if ev.get("type") == "question_done":
+                break
+
+        types_seen = [e["type"] for e in seen]
+        assert "question_done" in types_seen
+        q_done = [e for e in seen if e["type"] == "question_done"][0]
+        assert q_done["question"] == "How do you handle hash collisions?"
+        assert any("How do you handle hash collisions?" in t for t in fake_live.sent_texts)
